@@ -3,7 +3,8 @@
 import logging
 
 from . import registers as R
-from .modbus import ModbusError, ModbusExceptionResponse, RtuMaster
+from .modbus import (ModbusError, ModbusExceptionResponse, ModbusTimeout,
+                     RtuMaster)
 
 log = logging.getLogger("drs240.device")
 
@@ -21,6 +22,9 @@ class DRS240:
         self.group_reads = group_reads
         self.factors = dict(R.DEFAULT_FACTORS)
         self.info = {}
+        # How many identification registers answered last time read_info ran.
+        # Zero means nothing on the bus replied at all -- see connect().
+        self.info_reads_ok = 0
 
     # -- low-level --------------------------------------------------------
 
@@ -106,11 +110,13 @@ class DRS240:
     def read_info(self):
         """Identification strings. Read once at start-up; they never change."""
         info = {"slave_id": self.slave_id}
+        answered = []
 
         def _ascii(name, address, count):
             try:
                 info[name] = R.registers_to_ascii(
                     self._read_block(R.FC_HOLDING, address, count))
+                answered.append(name)
             except ModbusError as exc:
                 log.debug("%s unreadable: %s", name, exc)
                 info[name] = ""
@@ -125,17 +131,28 @@ class DRS240:
             # MFR_REVISION is documented as binary, not ASCII.
             info["firmware"] = R.registers_to_hex(
                 self._read_block(R.FC_HOLDING, R.MFR_REVISION, 3))
+            answered.append("firmware")
         except ModbusError as exc:
             log.debug("MFR_REVISION unreadable: %s", exc)
             info["firmware"] = ""
 
         self.info = info
+        self.info_reads_ok = len(answered)
         return info
 
     def connect(self):
         self.master.open()
         self.read_scaling_factors()
         self.read_info()
+        if not self.info_reads_ok:
+            # Both reads above fall back silently on a timeout -- sensible
+            # per-register, wrong in aggregate. Without this, a bus with
+            # nothing on it logs "connected to   (serial )" with default
+            # scaling factors, which reads as a working link to a supply with
+            # a blank nameplate and sends you looking at the wrong layer.
+            raise ModbusTimeout(
+                "no reply from slave 0x%02X: every identification register "
+                "read timed out" % self.slave_id)
         warning = self.check_factors()
         if warning:
             log.warning("%s", warning)

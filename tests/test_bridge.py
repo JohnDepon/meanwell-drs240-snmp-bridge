@@ -14,6 +14,7 @@ from common import check, finish, make_config, note, section  # noqa: E402
 sim.install()
 
 from drs240 import cli, daemon, oids, passpersist  # noqa: E402
+from drs240.modbus import ModbusTimeout  # noqa: E402
 
 BASE = ".1.3.6.1.4.1.8072.9999.9999.240"
 
@@ -172,5 +173,31 @@ check("  and explains why", "EEPROM" in out, True)
 rc, out = run(["set", "vout", "27.6", "--yes"])
 check("drs240 set --yes writes", rc, 0)
 check("  register updated", sim.HOLDING[0x0020], 2760)
+
+section("a silent bus is reported as silent, not as a blank nameplate")
+# read_scaling_factors() and read_info() each fall back quietly on a timeout,
+# which is right per-register and wrong in aggregate: with nothing on the bus
+# at all, connect() used to return successfully and the daemon logged
+# "connected to   (serial )" with default factors. That reads as a healthy
+# link to an unlabelled supply and costs you an evening in the wrong layer.
+sim.reset()
+quiet = daemon.Poller(make_config())
+sim.SLAVES.clear()                        # nobody on the wire
+try:
+    quiet.device.connect()
+    raised = None
+except Exception as exc:                  # noqa: BLE001 - want the type below
+    raised = exc
+check("connect() raises", raised is not None, True)
+check("  as a modbus timeout", isinstance(raised, ModbusTimeout), True)
+check("  naming the slave", "0x83" in str(raised), True)
+check("  no identification reads answered", quiet.device.info_reads_ok, 0)
+
+state = quiet.poll_once()                 # still silent
+check("the poll is marked failed", state["ok"], False)
+check("  and says no reply", "no reply" in (state["error"] or ""), True)
+
+sim.SLAVES.add(sim.SLAVE)                 # bus back
+check("and recovers once something answers", quiet.poll_once()["ok"], True)
 
 sys.exit(finish("BRIDGE"))
