@@ -14,4 +14,4 @@ from drs240 import config as config_module  # noqa: E402
 from drs240 import passpersist  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(passpersist.main_enterprise(config_module.load()))
+    sys.exit(passpersist.main_enterprise(config_module.load_unit()))

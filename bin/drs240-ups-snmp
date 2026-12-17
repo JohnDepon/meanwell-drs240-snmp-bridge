@@ -18,7 +18,7 @@ if __name__ == "__main__":
     # snmpd renders a helper that exits as an empty subtree, so never let an
     # unexpected exception escape: answer with defaults and log the reason.
     try:
-        cfg = config_module.load()
+        cfg = config_module.load_unit()
     except Exception:
         import logging
         logging.basicConfig(level=logging.WARNING, stream=sys.stderr)

@@ -16,7 +16,7 @@ from drs240 import daemon  # noqa: E402
 import json  # noqa: E402
 
 if __name__ == "__main__":
-    cfg = config_module.load()
+    cfg = config_module.load_unit()
     state = daemon.read_state(cfg.state_file, cfg.stale_after)
     if state is None:
         state = {"ok": False, "error": "bridge is not running (no state file)"}

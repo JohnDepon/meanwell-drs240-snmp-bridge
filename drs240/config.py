@@ -14,10 +14,25 @@ import os
 
 # Everything this project owns lives under /opt/drs240, so the config does
 # too -- nothing of ours is written into /etc. Override with DRS240_CONFIG.
-DEFAULT_PATHS = (
-    os.environ.get("DRS240_CONFIG") or "",
-    "/opt/drs240/etc/drs240.conf",
-)
+#
+# DRS240_CONFIG names the SHARED file. It must never be pointed at a unit
+# file: load() stops at the first candidate that exists, so a unit file given
+# here is read *instead of* drs240.conf rather than layered on top of it, and
+# everything shared -- the serial port, [poll], [smtp] -- silently reverts to
+# the built-in defaults. To select one unit, use DRS240_UNIT with load_unit().
+DEFAULT_CONFIG = "/opt/drs240/etc/drs240.conf"
+
+
+def default_paths():
+    """Where to look, most specific first.
+
+    Read at call time, not at import: a module-level constant would capture
+    whatever the environment happened to be when the package was first
+    imported, which is fine for a process started by systemd and a trap for
+    anything else.
+    """
+    return tuple(p for p in (os.environ.get("DRS240_CONFIG") or "",
+                             DEFAULT_CONFIG) if p)
 
 DEFAULTS = {
     "modbus": {
@@ -308,7 +323,7 @@ def load(path=None, overlay=None, unit="default"):
     parser = configparser.ConfigParser()
     parser.read_dict(DEFAULTS)
 
-    candidates = [path] if path else [p for p in DEFAULT_PATHS if p]
+    candidates = [path] if path else list(default_paths())
     used = None
     for candidate in candidates:
         if os.path.isfile(candidate):
@@ -358,3 +373,22 @@ def load_units(path=None):
                             "/run/drs240/state-%s.json" % name)
         units.append(cfg)
     return units
+
+
+def load_unit(name=None):
+    """One unit's layered config, chosen by name or by $DRS240_UNIT.
+
+    What every per-supply process wants: the shared file with that unit's
+    overrides applied, exactly as the poller sees it. With no name and no
+    environment variable it returns the first configured unit, which on a
+    single-supply install is the only one and is called "default".
+    """
+    wanted = name or os.environ.get("DRS240_UNIT") or ""
+    units = load_units()
+    if not wanted:
+        return units[0]
+    for cfg in units:
+        if cfg.unit == wanted:
+            return cfg
+    raise KeyError("no unit named %r; configured: %s"
+                   % (wanted, ", ".join(c.unit for c in units)))

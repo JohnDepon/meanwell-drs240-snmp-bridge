@@ -35,8 +35,13 @@ Type=simple
 # /var/lib/snmp, which belongs to the Pi's snmpd and is not writable by this
 # user.
 # The helpers inherit this from snmpd and resolve it through
-# drs240.config.load(), so no code has to know about units.
-Environment=DRS240_CONFIG=/opt/drs240/etc/units/%i.conf
+# drs240.config.load_unit(), which layers this unit's file over the shared
+# drs240.conf. Deliberately NOT DRS240_CONFIG=.../units/%i.conf: that names
+# the shared file, and pointing it at a unit file makes load() read the unit
+# file INSTEAD of the shared one -- losing [poll] state_file, so the helper
+# looks for the wrong state file and serves "communications lost" while the
+# poller is perfectly healthy.
+Environment=DRS240_UNIT=%i
 Environment=SNMPCONFPATH=/opt/drs240/snmpd/%i
 # Belt and braces: this is the variable the library checks first, and it
 # matches persistentDir in snmp.conf.

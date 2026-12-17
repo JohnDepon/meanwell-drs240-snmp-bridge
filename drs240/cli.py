@@ -217,8 +217,30 @@ def cmd_probe(args, cfg):
         print("  0x%02X  %-12s  %s" % (slave_id, manufacturer, model))
 
     if not args.dump:
-        print("\nSet slave_id = 0x%02X in %s"
-              % (found[0][0], cfg.path or "/opt/drs240/etc/drs240.conf"))
+        units = getattr(args, "units", [])
+        if len(units) > 1:
+            # With several supplies, naming one address and one config file is
+            # worse than useless. What you actually want to know is whether
+            # every unit you configured is the one that answered.
+            answering = {slave for slave, _mfr, _model in found}
+            print("\nConfigured units:")
+            for unit in units:
+                print("  %-12s slave 0x%02X  %s"
+                      % (unit.unit, unit.slave_id,
+                         "answering" if unit.slave_id in answering
+                         else "NOT ANSWERING"))
+            extra = answering - {u.slave_id for u in units}
+            if extra:
+                print("  (also on the bus, unconfigured: %s)"
+                      % ", ".join("0x%02X" % s for s in sorted(extra)))
+            print("\nEach supply's slave_id belongs in its own unit file "
+                  "under %s."
+                  % config_module.units_dir(cfg.path or
+                                            "/opt/drs240/etc/drs240.conf"))
+            print("The address itself is strapped on CN1 -- see docs/WIRING.md.")
+        else:
+            print("\nSet slave_id = 0x%02X in %s"
+                  % (found[0][0], cfg.path or "/opt/drs240/etc/drs240.conf"))
         return 0
 
     slave_id = found[0][0]

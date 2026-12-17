@@ -175,6 +175,39 @@ for thread in threads:
 
 check("every poll on both units succeeded", results, {"a": True, "b": True})
 
+section("a per-unit process resolves its own layered config")
+# The SNMP helpers run one process per supply. They used to be handed
+# DRS240_CONFIG=.../units/<name>.conf, but load() stops at the first file that
+# exists, so the unit file was read INSTEAD of drs240.conf -- the helper lost
+# [poll] state_file, looked for /run/drs240/state.json, found nothing and
+# served "communications lost" against a perfectly healthy poller.
+os.environ["DRS240_CONFIG"] = base_path
+try:
+    os.environ["DRS240_UNIT"] = "b"
+    picked = config_module.load_unit()
+    check("picks the unit named in $DRS240_UNIT", picked.unit, "b")
+    check("  with that unit's state file",
+          os.path.basename(picked.state_file), "state-b.json")
+    check("  and the SHARED settings still layered in",
+          (picked.port, picked.smtp_host), ("simulated", "mail.example.com"))
+    check("  and that unit's own slave", picked.slave_id, 0x82)
+
+    os.environ.pop("DRS240_UNIT")
+    check("no DRS240_UNIT falls back to the first unit",
+          config_module.load_unit().unit, "a")
+    check("an explicit name wins", config_module.load_unit("b").unit, "b")
+
+    try:
+        config_module.load_unit("nope")
+        bad = None
+    except KeyError as exc:
+        bad = str(exc)
+    check("an unknown unit raises, listing what exists",
+          bad is not None and "a" in bad and "b" in bad, True)
+finally:
+    os.environ.pop("DRS240_UNIT", None)
+    os.environ.pop("DRS240_CONFIG", None)
+
 section("the unit reaches the notification")
 # {unit} in a subject template and the "Unit:" body line are the only way to
 # tell two identical supplies apart in a mailbox. render_subject() swallows a
