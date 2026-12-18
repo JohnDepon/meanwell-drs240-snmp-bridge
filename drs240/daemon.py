@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 
+from .config import unit_logger
 from .device import DRS240
 from .modbus import ModbusError, RtuMaster
 from . import events as ev
@@ -24,6 +25,15 @@ from . import notify, upsmib
 log = logging.getLogger("drs240.daemon")
 
 STATE_VERSION = 2
+
+# How often a failure that keeps repeating is logged again, in seconds. A bus
+# that is down fails every cycle; one line a minute keeps it visible without
+# burying everything else in the journal.
+REPEAT_WARNING_EVERY = 60.0
+
+# manufacturer, model, serial, mfr_date, mfr_location, firmware -- what
+# read_info() asks for. Fewer than this means the link mangled some of them.
+IDENT_REGISTERS = 6
 
 
 def write_state_atomic(path, state):
@@ -46,7 +56,7 @@ def write_state_atomic(path, state):
         raise
 
 
-def read_state(path, stale_after=60.0):
+def read_state(path, stale_after=60.0, log=log):
     """Read the state file. Returns ``None`` if it is missing or unreadable."""
     try:
         with open(path, "r") as handle:
@@ -130,11 +140,13 @@ class Poller:
     def __init__(self, config, notifier=None, master=None):
         self.config = config
         self.unit = getattr(config, "unit", "default")
-        # Every log line says which PSU it is about; with one unit the name is
-        # "default" and the logger reads exactly as it always did.
-        self.log = (log if self.unit == "default"
-                    else logging.getLogger("drs240.daemon.%s" % self.unit))
-        self.ups = UpsTracker(log=self.log)
+        # Every log line a unit produces says which PSU it is about, and it
+        # does so through the logger name rather than the message, so no call
+        # site can forget. Each layer keeps its own component name: a line
+        # from "drs240.device.b" says both which supply and which layer.
+        # With one unit the names lose the suffix and read as they always did.
+        self.log = unit_logger("daemon", self.unit)
+        self.ups = UpsTracker(log=unit_logger("ups", self.unit))
         self.detector = ev.EventDetector(
             on_battery_reminder=config.notify_on_battery_reminder)
         self.notifier = notifier
@@ -149,14 +161,21 @@ class Poller:
             timeout=config.timeout,
             min_interval=config.min_interval,
             retries=config.retries,
-            log=self.log,
+            log=unit_logger("modbus", self.unit),
         )
-        self.device = DRS240(self.master, slave_id=config.slave_id)
+        self.device = DRS240(self.master, slave_id=config.slave_id,
+                             log=unit_logger("device", self.unit))
         self.stop_event = threading.Event()
         self.poll_errors = 0
         self.polls = 0
         self._connected = False
         self._cycle = 0
+        # A dead bus fails every poll. Logging each one in full turns the
+        # journal into one repeated line and buries whatever did change, so
+        # repeats are summarised instead -- see _log_poll_failure.
+        self._last_error = None
+        self._last_error_logged = 0.0
+        self._errors_since_ok = 0
 
     def stop(self, *_args):
         self.log.info("stopping")
@@ -173,23 +192,68 @@ class Poller:
             "polls": self.polls,
         }
 
+    def _log_poll_failure(self, exc, what="poll"):
+        """Log a failed poll without repeating the same line every cycle.
+
+        The first failure is logged at once. While the same error keeps
+        coming back it is repeated at most once a REPEAT_WARNING_EVERY, with
+        the run length, so a bus that is simply down stays visible without
+        drowning everything else.
+        """
+        self._errors_since_ok += 1
+        message = str(exc)
+        now = time.monotonic()
+        if (message != self._last_error
+                or now - self._last_error_logged >= REPEAT_WARNING_EVERY):
+            if self._errors_since_ok > 1:
+                self.log.warning("%s failed: %s (%d in a row)",
+                                 what, exc, self._errors_since_ok)
+            else:
+                self.log.warning("%s failed: %s", what, exc)
+            self._last_error_logged = now
+        else:
+            self.log.debug("%s failed again: %s", what, exc)
+        self._last_error = message
+
+    def _note_poll_ok(self):
+        if self._last_error is None:
+            return
+        self.log.info("polling recovered after %d failed %s (last: %s)",
+                      self._errors_since_ok,
+                      "poll" if self._errors_since_ok == 1 else "polls",
+                      self._last_error)
+        self._last_error = None
+        self._errors_since_ok = 0
+
     def poll_once(self):
         state = self._base_state()
         try:
             if not self._connected:
                 self.device.connect()
                 self._connected = True
-                self.log.info("connected to %s %s (serial %s) at slave 0x%02X on %s",
-                         self.device.info.get("manufacturer", "?"),
-                         self.device.info.get("model", "?"),
-                         self.device.info.get("serial", "?"),
-                         self.device.slave_id, self.config.port)
+                info = self.device.info
+                # Corrupted identification reads leave these empty, and
+                # "connected to   (serial )" reads like a supply with a blank
+                # nameplate rather than a link that is mangling frames.
+                nameplate = " ".join(
+                    part for part in (info.get("manufacturer"),
+                                      info.get("model")) if part)
+                self.log.info("connected to %s (serial %s) at slave 0x%02X on %s",
+                              nameplate or "an unidentified supply",
+                              info.get("serial") or "unreadable",
+                              self.device.slave_id, self.config.port)
+                if self.device.info_reads_ok < IDENT_REGISTERS:
+                    self.log.warning(
+                        "only %d of %d identification reads came back clean; "
+                        "the link is corrupting frames -- see docs/WIRING.md",
+                        self.device.info_reads_ok, IDENT_REGISTERS)
 
             include_settings = (self._cycle % max(1, self.config.settings_every)) == 0
             data = self.device.read_all(include_settings=include_settings)
             if not include_settings:
                 previous = read_state(self.config.state_file,
-                                      stale_after=float("inf")) or {}
+                                      stale_after=float("inf"),
+                                      log=self.log) or {}
                 data["settings"] = previous.get("settings", {})
 
             state.update(data)
@@ -197,11 +261,12 @@ class Poller:
             state["error"] = None
             self.polls += 1
             state["polls"] = self.polls
+            self._note_poll_ok()
         except (ModbusError, OSError) as exc:
             self.poll_errors += 1
             self._connected = False
             self.master.close()
-            self.log.warning("poll failed: %s", exc)
+            self._log_poll_failure(exc)
             state["ok"] = False
             state["error"] = str(exc)
             state["poll_errors"] = self.poll_errors
@@ -242,11 +307,12 @@ class Poller:
                                                     previous.get("ts"))
             state["ok"] = True
             state["error"] = None
+            self._note_poll_ok()
         except (ModbusError, OSError) as exc:
             self.poll_errors += 1
             self._connected = False
             self.master.close()
-            self.log.warning("status poll failed: %s", exc)
+            self._log_poll_failure(exc, "status poll")
             state["ok"] = False
             state["error"] = str(exc)
             state["poll_errors"] = self.poll_errors
@@ -360,7 +426,7 @@ def main_units(configs):
         timeout=first.timeout,
         min_interval=first.min_interval,
         retries=first.retries,
-        log=log,
+        log=logging.getLogger("drs240.modbus"),
     )
 
     pollers, notifiers, warned = [], [], set()
@@ -373,9 +439,9 @@ def main_units(configs):
         notifier = notify.NotificationService(config)
         notifier.start()
         poller = Poller(config, notifier=notifier, master=master)
-        log.info("unit %s: slave 0x%02X into %s, notifications: %s",
-                 poller.unit, poller.device.slave_id, config.state_file,
-                 notifier.describe())
+        poller.log.info("slave 0x%02X into %s, notifications: %s",
+                        poller.device.slave_id, config.state_file,
+                        notifier.describe())
         pollers.append(poller)
         notifiers.append(notifier)
 

@@ -23,6 +23,7 @@ import threading
 import time
 from email.message import EmailMessage
 
+from .config import unit_logger
 from . import events as ev
 from . import registers as R
 from . import upsmib
@@ -166,7 +167,7 @@ def render_body(event, profile, hostname):
     return "\n".join(lines) + "\n"
 
 
-def render_subject(template, event, hostname, info):
+def render_subject(template, event, hostname, info, log=log):
     fields = {
         "unit": (event.state or {}).get("unit", ""),
         "event": event.name,
@@ -315,6 +316,8 @@ class NotificationService:
 
     def __init__(self, config, hostname=None):
         self.config = config
+        # One service per supply, so every line it writes names that supply.
+        self.log = unit_logger("notify", getattr(config, "unit", "default"))
         self.hostname = hostname or socket.gethostname()
         self.enabled = config.notify_enabled and config.notify_method != "none"
         self.profile = upsmib.UpsProfile.from_config(config)
@@ -336,19 +339,18 @@ class NotificationService:
                 self.transport.check()
             except DeliveryError as exc:
                 self.setup_error = str(exc)
-                log.error("email notification is misconfigured: %s", exc)
+                self.log.error("email notification is misconfigured: %s", exc)
 
     # -- configuration ----------------------------------------------------
 
-    @staticmethod
-    def _parse_filter(raw):
+    def _parse_filter(self, raw):
         raw = (raw or "all").strip().lower()
         if raw in ("", "all", "*"):
             return None                         # everything
         names = {n.strip() for n in raw.replace(",", " ").split() if n.strip()}
         unknown = names - ev.ALL_EVENT_NAMES
         if unknown:
-            log.warning("[notify] events lists unknown event name(s): %s. "
+            self.log.warning("[notify] events lists unknown event name(s): %s. "
                         "Known names: %s",
                         ", ".join(sorted(unknown)),
                         ", ".join(sorted(ev.ALL_EVENT_NAMES)))
@@ -397,17 +399,17 @@ class NotificationService:
         if not self.enabled:
             return
         if not self.wants(event):
-            log.debug("event %s is not in the notify filter", event.name)
+            self.log.debug("event %s is not in the notify filter", event.name)
             return
         if self.setup_error:
-            log.error("not sending %s: %s", event.name, self.setup_error)
+            self.log.error("not sending %s: %s", event.name, self.setup_error)
             return
 
         now = time.monotonic()
         last = self._last_sent.get(event.name)
         if last is not None and now - last < self.config.notify_min_interval:
             self.suppressed += 1
-            log.info("suppressing repeat %s (last sent %ds ago, minimum %ds)",
+            self.log.info("suppressing repeat %s (last sent %ds ago, minimum %ds)",
                      event.name, now - last, self.config.notify_min_interval)
             return
         self._last_sent[event.name] = now
@@ -416,7 +418,7 @@ class NotificationService:
             self._queue.put_nowait(event)
         except queue.Full:
             self.failed += 1
-            log.error("notification queue is full; dropping %s", event.name)
+            self.log.error("notification queue is full; dropping %s", event.name)
 
     def _run_hook(self, event):
         env = dict(os.environ)
@@ -443,9 +445,9 @@ class NotificationService:
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,
                              start_new_session=True)
-            log.info("ran %s %s", self.config.notify_exec, event.name)
+            self.log.info("ran %s %s", self.config.notify_exec, event.name)
         except (OSError, subprocess.SubprocessError) as exc:
-            log.error("could not run %s: %s", self.config.notify_exec, exc)
+            self.log.error("could not run %s: %s", self.config.notify_exec, exc)
 
     # -- worker -----------------------------------------------------------
 
@@ -457,7 +459,7 @@ class NotificationService:
             try:
                 self._deliver_with_retries(event)
             except Exception:
-                log.exception("unexpected failure delivering %s", event.name)
+                self.log.exception("unexpected failure delivering %s", event.name)
 
     def _deliver_with_retries(self, event):
         message = self.build_message(event)
@@ -467,16 +469,16 @@ class NotificationService:
             try:
                 self.transport.send(message)
                 self.sent += 1
-                log.info("sent %s notification to %s", event.name,
+                self.log.info("sent %s notification to %s", event.name,
                          ", ".join(self.config.notify_to))
                 return
             except DeliveryError as exc:
                 if attempt == attempts:
                     self.failed += 1
-                    log.error("giving up on %s after %d attempts: %s",
+                    self.log.error("giving up on %s after %d attempts: %s",
                               event.name, attempts, exc)
                     return
-                log.warning("attempt %d/%d to send %s failed (%s); "
+                self.log.warning("attempt %d/%d to send %s failed (%s); "
                             "retrying in %ds", attempt, attempts, event.name,
                             exc, delay)
                 # An AC failure often takes the network with it, so wait it
@@ -491,7 +493,7 @@ class NotificationService:
         message["From"] = self.config.notify_from
         message["To"] = ", ".join(self.config.notify_to)
         message["Subject"] = render_subject(self.config.notify_subject, event,
-                                            self.hostname, info)
+                                            self.hostname, info, log=self.log)
         message["Date"] = email.utils.formatdate(event.timestamp,
                                                  localtime=True)
         message["Message-ID"] = email.utils.make_msgid(domain=self.hostname)

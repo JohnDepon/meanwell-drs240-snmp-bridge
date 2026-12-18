@@ -126,7 +126,25 @@ subject = [{unit}] {severity}: {title}
 in the daemon's log lines, in `{unit}` in mail subjects, in
 `/run/drs240/state-a.json`, in `$DRS240_UNIT` in the exec hook, and as the
 systemd instance `drs240-snmpd-ups@a.service`. Rename the file to rename the
-unit.
+unit — this is the only place the name is set, so there is nothing to keep in
+step.
+
+`a` and `b` are only what the examples ship with. Anything that works as a
+file name works as a unit name, and something you will recognise in a log line
+at 3am is worth more than a letter:
+
+```bash
+systemctl stop drs240d drs240-snmpd-ups@a
+systemctl disable drs240-snmpd-ups@a
+mv /opt/drs240/etc/units/a.conf /opt/drs240/etc/units/ups-1.conf
+/path/to/source/install.sh          # regenerates the per-unit snmpd config
+systemctl enable --now drs240-snmpd-ups@ups-1
+systemctl start drs240d
+```
+
+The state file follows the name on its own (`/run/drs240/state-ups-1.json`);
+the old `state-a.json` is in `/run` and goes at the next reboot. Keep the
+`[snmp] port` as it was and LibreNMS will not notice the change.
 
 With no `etc/units/` directory at all there is exactly one unit, called
 `default`, configured entirely from `drs240.conf` — the single-supply case,
@@ -418,9 +436,17 @@ not announce itself, it just makes one or both stop answering cleanly.
 prints the addresses side by side.
 
 **One unit polls fine, another logs `commfail` constantly.** That supply's
-stub off the bus, its termination, or its address. The daemon's log lines are
-tagged with the unit name (`drs240.daemon.b`) precisely so this stays readable
-with several on one bus.
+stub off the bus, its termination, or its address. Every log line about a
+supply is tagged with the unit, in the logger name rather than the message, so
+nothing can leave it out: `drs240.daemon.b`, `drs240.device.b`,
+`drs240.notify.b`, `drs240.passpersist.b`. Lines about the bus itself —
+`drs240.modbus` — carry no unit, because one master serves every supply.
+
+A failure that keeps repeating is only warned about once a minute, with the
+run length (`poll failed: ... (37 in a row)`), and the repeats in between go
+to `debug`. A supply that is simply unplugged used to produce one identical
+pair of lines per poll until nothing else was readable. Recovery says so:
+`polling recovered after 37 failed polls`.
 
 **Probe works, `drs240 read` gives Modbus exception 0x02.** Illegal data
 address — the firmware disagrees with the register map. Run

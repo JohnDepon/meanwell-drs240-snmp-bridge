@@ -235,4 +235,67 @@ lone_body = notify.render_body(lone_event, upsmib.UpsProfile(), "testhost")
 check("single-unit body has no Unit line", "Unit:" in lone_body, False)
 note("a one-supply install reads exactly as it did before")
 
+section("every log line about a unit names that unit")
+# Two identical supplies on one bus, and a warning that does not say which
+# one it came from sends you to the wrong PSU -- which is exactly what
+# "drs240.device: SCALING_FACTOR unreadable" did. The unit rides in the
+# logger name rather than in each message, so no call site can leave it out.
+import logging  # noqa: E402
+
+
+class Capture(logging.Handler):
+    def __init__(self):
+        logging.Handler.__init__(self)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+captured = Capture()
+drs_log = logging.getLogger("drs240")
+previous_level = drs_log.level
+drs_log.addHandler(captured)
+drs_log.setLevel(logging.DEBUG)
+try:
+    sim.reset()
+    sim.SLAVES.add(0x82)
+    for poller in pollers:
+        poller._connected = False
+        poller._last_error = None
+        poller._errors_since_ok = 0
+        poller.device._factors_unreadable = False
+        poller.poll_once()
+    # Then take one supply off the bus and let it fail several times over,
+    # every one of them down the same reconnect path, so the error text is
+    # identical each cycle -- which is the case the journal was drowning in.
+    sim.SLAVES.discard(0x82)
+    pollers[1]._connected = False
+    for _ in range(3):
+        pollers[1].poll_once()
+finally:
+    drs_log.removeHandler(captured)
+    drs_log.setLevel(previous_level)
+    sim.SLAVES.add(0x82)
+
+check("the pollers logged something at all", bool(captured.records), True)
+stray = sorted({r.name for r in captured.records
+                if r.name.rsplit(".", 1)[-1] not in ("a", "b")})
+check("no line fell back to a logger without a unit", stray, [])
+components = sorted({r.name.rsplit(".", 1)[0] for r in captured.records})
+check("each layer keeps its own name under the unit",
+      all(c.startswith("drs240.") for c in components), True)
+note("logger names seen: %s" % ", ".join(sorted({r.name
+                                                 for r in captured.records})))
+
+failures = [r for r in captured.records if r.name.endswith(".b")
+            and r.levelno >= logging.WARNING
+            and "failed:" in r.getMessage()]
+repeats = [r for r in captured.records if r.levelno == logging.DEBUG
+           and "failed again" in r.getMessage()]
+check("a supply that drops off the bus warns once", len(failures), 1)
+check("  and the two identical repeats go to debug", len(repeats), 2)
+note("a dead bus fails every cycle; one line a minute keeps it visible "
+     "without burying the rest")
+
 sys.exit(finish("MULTI-UNIT"))

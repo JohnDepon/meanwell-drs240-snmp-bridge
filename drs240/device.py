@@ -16,10 +16,18 @@ DEFAULT_SLAVE_ID = 0x83
 
 
 class DRS240:
-    def __init__(self, master, slave_id=DEFAULT_SLAVE_ID, group_reads=True):
+    def __init__(self, master, slave_id=DEFAULT_SLAVE_ID, group_reads=True,
+                 log=None):
         self.master = master
         self.slave_id = slave_id
         self.group_reads = group_reads
+        # Callers that poll a named unit pass a logger whose name carries the
+        # unit; on its own this module cannot know which supply it is on.
+        self.log = log or logging.getLogger("drs240.device")
+        # True while the scaling-factor read is failing. A broken link
+        # reconnects on every cycle, and without this each one repeats the
+        # same warning until the journal is nothing else.
+        self._factors_unreadable = False
         self.factors = dict(R.DEFAULT_FACTORS)
         self.info = {}
         # How many identification registers answered last time read_info ran.
@@ -44,7 +52,7 @@ class DRS240:
             try:
                 return self._read(fc, address, count)
             except ModbusExceptionResponse as exc:
-                log.debug("grouped read of 0x%04X+%d rejected (%s); "
+                self.log.debug("grouped read of 0x%04X+%d rejected (%s); "
                           "falling back to single reads", address, count, exc)
                 self.group_reads = False
         values = []
@@ -63,18 +71,25 @@ class DRS240:
         try:
             regs = self._read(R.FC_HOLDING, R.SCALING_FACTOR, 3)
         except ModbusError as exc:
-            log.warning("SCALING_FACTOR unreadable (%s); using documented "
-                        "defaults for the DRS series", exc)
+            if self._factors_unreadable:
+                self.log.debug("SCALING_FACTOR still unreadable (%s)", exc)
+            else:
+                self.log.warning("SCALING_FACTOR unreadable (%s); using "
+                                 "documented defaults for the DRS series", exc)
+                self._factors_unreadable = True
             self.factors = dict(R.DEFAULT_FACTORS)
             return self.factors
+        if self._factors_unreadable:
+            self.log.info("SCALING_FACTOR readable again")
+            self._factors_unreadable = False
         self.factors = R.decode_scaling_factor(regs)
         bad = self.factors.get("_implausible")
         if bad:
-            log.warning("SCALING_FACTOR held undocumented values for %s "
+            self.log.warning("SCALING_FACTOR held undocumented values for %s "
                         "(raw %s); using the documented defaults for those",
                         ", ".join(bad),
                         " ".join("0x%04X" % r for r in regs))
-        log.info("scaling factors: vout=%s iout=%s vin=%s temp=%s",
+        self.log.info("scaling factors: vout=%s iout=%s vin=%s temp=%s",
                  self.factors["vout"], self.factors["iout"],
                  self.factors["vin"], self.factors["temperature"])
         return self.factors
@@ -118,7 +133,7 @@ class DRS240:
                     self._read_block(R.FC_HOLDING, address, count))
                 answered.append(name)
             except ModbusError as exc:
-                log.debug("%s unreadable: %s", name, exc)
+                self.log.debug("%s unreadable: %s", name, exc)
                 info[name] = ""
 
         _ascii("manufacturer", R.MFR_ID, 6)
@@ -133,7 +148,7 @@ class DRS240:
                 self._read_block(R.FC_HOLDING, R.MFR_REVISION, 3))
             answered.append("firmware")
         except ModbusError as exc:
-            log.debug("MFR_REVISION unreadable: %s", exc)
+            self.log.debug("MFR_REVISION unreadable: %s", exc)
             info["firmware"] = ""
 
         self.info = info
@@ -155,7 +170,7 @@ class DRS240:
                 "read timed out" % self.slave_id)
         warning = self.check_factors()
         if warning:
-            log.warning("%s", warning)
+            self.log.warning("%s", warning)
         return self.info
 
     # -- dynamic values ---------------------------------------------------
@@ -225,7 +240,7 @@ class DRS240:
             s["bat_uvp"] = self._read(
                 R.FC_HOLDING, R.BAT_UVP_SET, 1)[0] * f["vout"]
         except ModbusError as exc:
-            log.debug("settings partially unreadable: %s", exc)
+            self.log.debug("settings partially unreadable: %s", exc)
         return s
 
     def read_status_only(self):

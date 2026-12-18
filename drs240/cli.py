@@ -7,12 +7,18 @@ import sys
 
 from . import __version__
 from . import config as config_module
+from .config import unit_logger
 from . import daemon, events, notify, oids, passpersist, upsmib
 from . import registers as R
 from .device import DRS240, SLAVE_IDS, probe
 from .modbus import ModbusError, RtuMaster
 
 log = logging.getLogger("drs240.cli")
+
+
+def _log(cfg):
+    """This invocation's logger, named for the unit --unit selected."""
+    return unit_logger("cli", getattr(cfg, "unit", "default"))
 
 
 def _master(cfg, timeout=None):
@@ -22,7 +28,7 @@ def _master(cfg, timeout=None):
         timeout=timeout if timeout is not None else cfg.timeout,
         min_interval=cfg.min_interval,
         retries=cfg.retries,
-        log=log,
+        log=_log(cfg),
     )
 
 
@@ -32,7 +38,7 @@ def _warn_if_daemon_running(cfg):
     The symptom is intermittent CRC errors and retries rather than a clean
     failure, so it is worth saying out loud before it wastes anyone's time.
     """
-    state = daemon.read_state(cfg.state_file, cfg.stale_after)
+    state = daemon.read_state(cfg.state_file, cfg.stale_after, log=_log(cfg))
     if state and state.get("ok") and state.get("age", 999) < cfg.interval * 2:
         print("Note: drs240d is polling %s right now. Two masters on one bus "
               "collide;\n      stop it first (sudo systemctl stop drs240d) if "
@@ -41,7 +47,7 @@ def _warn_if_daemon_running(cfg):
 
 def _device(cfg):
     _warn_if_daemon_running(cfg)
-    device = DRS240(_master(cfg), slave_id=cfg.slave_id)
+    device = DRS240(_master(cfg), slave_id=cfg.slave_id, log=_log(cfg))
     device.connect()
     return device
 

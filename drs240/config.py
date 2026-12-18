@@ -10,6 +10,7 @@ single-PSU install behaves and is why nothing had to change for it.
 
 import configparser
 import glob
+import logging
 import os
 
 # Everything this project owns lives under /opt/drs240, so the config does
@@ -392,3 +393,17 @@ def load_unit(name=None):
             return cfg
     raise KeyError("no unit named %r; configured: %s"
                    % (wanted, ", ".join(c.unit for c in units)))
+
+
+def unit_logger(component, unit="default"):
+    """A logger whose name carries the unit, so every line names the PSU.
+
+    Nothing that polls a supply should have to remember to put the unit in
+    the message: the logger name does it, and the daemon's format string
+    already prints the name. With a single unit the names come out exactly as
+    they always did -- "drs240.device", not "drs240.device.default".
+    """
+    name = "drs240." + component
+    if unit and unit != "default":
+        name += "." + unit
+    return logging.getLogger(name)

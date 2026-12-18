@@ -189,9 +189,11 @@ class RtuMaster:
                 except (ModbusError, serial.SerialException, OSError) as exc:
                     last = exc
                     if self.log is not None:
+                        # One master serves the whole bus, so the slave is
+                        # the only thing that says which supply this was.
                         self.log.debug(
-                            "modbus attempt %d/%d failed: %s",
-                            attempt + 1, self.retries + 1, exc,
+                            "modbus attempt %d/%d to slave 0x%02X failed: %s",
+                            attempt + 1, self.retries + 1, slave, exc,
                         )
                     if isinstance(exc, (serial.SerialException, OSError)):
                         self.close()

@@ -15,6 +15,7 @@ import sys
 import time
 
 from . import oids, upsmib
+from .config import unit_logger
 from .daemon import read_state
 
 log = logging.getLogger("drs240.passpersist")
@@ -33,21 +34,24 @@ def string_to_oid(text):
 
 
 class Responder:
-    def __init__(self, state_file, builder, stale_after=60.0):
+    def __init__(self, state_file, builder, stale_after=60.0, log=log):
         self.state_file = state_file
         self.builder = builder
         self.stale_after = stale_after
+        # One helper serves one unit, so its lines have to name that unit.
+        self.log = log
         self._rows = []
         self._loaded_at = 0.0
 
     def rows(self):
         now = time.monotonic()
         if now - self._loaded_at > CACHE_TTL:
-            state = read_state(self.state_file, self.stale_after)
+            state = read_state(self.state_file, self.stale_after,
+                               log=self.log)
             try:
                 self._rows = self.builder(state)
             except Exception:
-                log.exception("failed to build the object tree")
+                self.log.exception("failed to build the object tree")
                 self._rows = []
             self._loaded_at = now
         return self._rows
@@ -74,10 +78,11 @@ def _emit(out, result):
     out.flush()
 
 
-def serve(state_file, builder, stale_after=60.0, stdin=None, stdout=None):
+def serve(state_file, builder, stale_after=60.0, stdin=None, stdout=None,
+          log=log):
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
-    responder = Responder(state_file, builder, stale_after)
+    responder = Responder(state_file, builder, stale_after, log=log)
 
     while True:
         line = stdin.readline()
@@ -107,7 +112,8 @@ def serve(state_file, builder, stale_after=60.0, stdin=None, stdout=None):
                 result = (responder.get(oid) if command == "get"
                           else responder.getnext(oid))
             except Exception:
-                log.exception("failed to answer %s %s", command, oid_line.strip())
+                log.exception("failed to answer %s %s", command,
+                              oid_line.strip())
                 result = None
             _emit(stdout, result)
             continue
@@ -133,7 +139,9 @@ def _logging():
 def main_enterprise(config):
     """Serve the enterprise tree at .1.3.6.1.4.1.8072.9999.9999.240."""
     _logging()
-    return serve(config.state_file, oids.build, config.stale_after)
+    unit_log = unit_logger("passpersist", getattr(config, "unit", "default"))
+    return serve(config.state_file, oids.build, config.stale_after,
+                 log=unit_log)
 
 
 def main_ups(config, agent_version="drs240"):
@@ -146,11 +154,12 @@ def main_ups(config, agent_version="drs240"):
     and complains on stderr instead.
     """
     _logging()
+    unit_log = unit_logger("passpersist", getattr(config, "unit", "default"))
     try:
         profile = upsmib.UpsProfile.from_config(config, agent_version)
     except Exception:
-        log.exception("could not read the [ups] config section; "
-                      "serving UPS-MIB with default ratings")
+        unit_log.exception("could not read the [ups] config section; "
+                           "serving UPS-MIB with default ratings")
         profile = upsmib.UpsProfile(agent_version=agent_version)
 
     def builder(state):
@@ -159,7 +168,8 @@ def main_ups(config, agent_version="drs240"):
         # model as soon as the bridge has read it.
         return upsmib.build(state, profile)
 
-    return serve(config.state_file, builder, config.stale_after)
+    return serve(config.state_file, builder, config.stale_after,
+                 log=unit_log)
 
 
 # Backwards compatibility with the 1.0 entry point.

@@ -18,6 +18,7 @@ those keep a decimal. See docs/UPS-MIB.md for the full table.
 import logging
 import re
 
+from .config import unit_logger
 from . import registers as R
 
 log = logging.getLogger("drs240.upsmib")
@@ -277,8 +278,11 @@ class UpsProfile:
             agent_version=agent_version,
         )
         profile.config_warnings = warnings
+        # These come out of one unit's [ups] section, so they have to say
+        # which unit's.
+        unit_log = unit_logger("upsmib", getattr(config, "unit", "default"))
         for warning in warnings:
-            log.warning("%s", warning)
+            unit_log.warning("%s", warning)
         return profile
 
 
