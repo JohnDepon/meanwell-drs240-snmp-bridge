@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img">
+  <title>The RS-485 bus seen end to end, showing where its two terminators go. At the left the Waveshare adapter has its own 120 ohm terminator built in, switched in with the 120R switch; it is a switch, not a resistor you fit. Three conductors leave it: white/blue for pin 6 (D minus), blue for pin 7 (D plus) and brown for pin 8 (ground). Part way along, a terminal block junction lands all three and a short stub, kept under 20 centimetres, drops off to the first DRS-240; that supply gets no resistor. The run continues to the last DRS-240 at the far end, and a 120 ohm resistor is fitted across the white/blue and blue conductors, that is RJ45 pins 6 and 7, right at it. A close-up below shows the same resistor screwed across terminals 6 and 7 of a screw-terminal breakout on the RJ45 lead, with terminal 8, ground, left alone.</title>
+  <style>
+    svg { --rule: #CFD7DD; --accent: #A8672C; }
+    .fig-bg  { fill: #FFFFFF; }
+    .t-pin   { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 600; fill: #121820; }
+    .t-sub   { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 400; fill: #4B5A66; letter-spacing: .04em; }
+    .t-brow  { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #7A8994; letter-spacing: .13em; }
+    .t-term  { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 600; fill: #A8672C; letter-spacing: .1em; }
+
+    .plug-body    { fill: #F4F6F7; stroke: #4B5A66; stroke-width: 1.6; }
+    .contact-live { fill: #BE9A28; stroke: #A8672C; stroke-width: 1; }
+    .adapter-body { fill: #1E242B; stroke: #4B5A66; stroke-width: 1.4; }
+
+    .wire      { stroke-width: 8; stroke-linecap: round; fill: none; }
+    .wire-thin { stroke-width: 6; stroke-linecap: round; fill: none; }
+    .s-brown   { stroke: #7A4A2B; }
+    .s-white   { stroke: #FFFFFF; stroke-width: 3; stroke-dasharray: 13 11; stroke-linecap: butt; }
+    .s-blue    { stroke: #1F5FC4; }
+    .term-body { fill: #FFFFFF; stroke: #A8672C; stroke-width: 1.6; }
+    .term-lead { stroke: #A8672C; stroke-width: 1.6; fill: none; }
+  </style>
+  <rect class="fig-bg" x="0" y="0" width="960" height="500"/>
+
+          <!-- ============================ zone 1: the bus ============================ -->
+          <text class="t-brow" x="30" y="26">THE BUS &#183; TERMINATE THE TWO ENDS ONLY</text>
+
+          <!-- first supply, hanging off a stub -->
+          <rect class="plug-body" x="360" y="28" width="154" height="42" rx="6"/>
+          <text class="t-pin" x="437" y="54" text-anchor="middle">DRS-240 &#8220;a&#8221;</text>
+
+          <line class="wire-thin s-blue"  x1="421" y1="70" x2="421" y2="100"/>
+          <line class="s-white"           x1="421" y1="74" x2="421" y2="96"/>
+          <line class="wire-thin s-blue"  x1="437" y1="70" x2="437" y2="100"/>
+          <line class="wire-thin s-brown" x1="453" y1="70" x2="453" y2="100"/>
+          <text class="t-term" x="530" y="54">STUB UNDER 20 CM &#183; NO RESISTOR HERE</text>
+
+          <!-- junction -->
+          <rect class="plug-body" x="410" y="100" width="54" height="92" rx="4"/>
+          <text class="t-brow" x="437" y="212" text-anchor="middle">JUNCTION &#183; TERMINAL BLOCK</text>
+
+          <!-- adapter -->
+          <rect class="adapter-body" x="30" y="84" width="130" height="112" rx="12"/>
+
+          <!-- the three conductors, adapter to far supply -->
+          <line class="wire s-blue"  x1="100" y1="116" x2="700" y2="116"/>
+          <line class="s-white"      x1="108" y1="116" x2="692" y2="116"/>
+          <line class="wire s-blue"  x1="100" y1="146" x2="700" y2="146"/>
+          <line class="wire s-brown" x1="100" y1="176" x2="700" y2="176"/>
+
+          <!-- conductors landed on the junction -->
+          <circle class="contact-live" cx="437" cy="116" r="6"/>
+          <circle class="contact-live" cx="437" cy="146" r="6"/>
+          <circle class="contact-live" cx="437" cy="176" r="6"/>
+
+          <!-- last supply, far end of the bus -->
+          <rect class="plug-body" x="700" y="96" width="180" height="100" rx="6"/>
+          <text class="t-pin" x="790" y="138" text-anchor="middle">DRS-240 &#8220;b&#8221;</text>
+          <text class="t-sub" x="790" y="162" text-anchor="middle">far end of the bus</text>
+
+          <!-- terminator 1: built into the adapter -->
+          <rect class="term-body" x="116" y="118" width="20" height="26" rx="2"/>
+          <text class="t-brow" x="95" y="216" text-anchor="middle">WAVESHARE</text>
+          <text class="t-term" x="95" y="234" text-anchor="middle">120R SWITCH IN</text>
+          <text class="t-sub"  x="95" y="252" text-anchor="middle">a switch, not a resistor</text>
+
+          <!-- terminator 2: fitted at the last supply -->
+          <rect class="term-body" x="630" y="118" width="20" height="26" rx="2"/>
+          <text class="t-term" x="695" y="96" text-anchor="end">120 &#8486; ACROSS PINS 6 &amp; 7</text>
+
+          <text class="t-sub" x="200" y="108">pin 6 &#183; D&#8722;</text>
+          <text class="t-sub" x="200" y="138">pin 7 &#183; D+</text>
+          <text class="t-sub" x="200" y="168">pin 8 &#183; GND</text>
+
+          <!-- ========================== zone 2: the close-up ========================== -->
+          <line x1="30" y1="290" x2="930" y2="290" stroke="currentColor" stroke-width="1" style="color: var(--rule)"/>
+          <text class="t-brow" x="30" y="316">AT THE LAST SUPPLY &#183; SCREW-TERMINAL BREAKOUT ON THE RJ45 LEAD</text>
+
+          <rect class="plug-body" x="40" y="336" width="320" height="110" rx="6"/>
+
+          <!-- the resistor, bridging terminals 6 and 7 only -->
+          <line class="term-lead" x1="110" y1="397" x2="110" y2="372"/>
+          <line class="term-lead" x1="110" y1="372" x2="135" y2="372"/>
+          <rect class="term-body" x="135" y="360" width="40" height="24" rx="2"/>
+          <line class="term-lead" x1="175" y1="372" x2="200" y2="372"/>
+          <line class="term-lead" x1="200" y1="372" x2="200" y2="397"/>
+          <text class="t-term" x="155" y="352" text-anchor="middle">120 &#8486;</text>
+
+          <!-- screw terminals -->
+          <circle class="contact-live" cx="110" cy="410" r="13"/>
+          <circle class="contact-live" cx="200" cy="410" r="13"/>
+          <circle class="contact-live" cx="290" cy="410" r="13"/>
+          <g stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="color: var(--accent)">
+            <line x1="102" y1="410" x2="118" y2="410"/>
+            <line x1="192" y1="410" x2="208" y2="410"/>
+            <line x1="282" y1="410" x2="298" y2="410"/>
+          </g>
+          <text class="t-sub" x="110" y="440" text-anchor="middle">pin 6 D&#8722;</text>
+          <text class="t-sub" x="200" y="440" text-anchor="middle">pin 7 D+</text>
+          <text class="t-sub" x="290" y="440" text-anchor="middle">pin 8 GND</text>
+
+          <text class="t-term" x="400" y="356">120 &#8486; &#183; &#188; W &#183; 5 % TOLERANCE IS FINE</text>
+          <text class="t-sub"  x="400" y="382">Across the signal pair only. Pin 8 is ground and takes nothing.</text>
+          <text class="t-sub"  x="400" y="404">Crimped a plug instead? The resistor goes in the plug shell, a</text>
+          <text class="t-sub"  x="400" y="426">keystone jack or an inline coupler &#8212; electrically the same.</text>
+
+          <text class="t-term" x="40" y="478">THE TWO BUS ENDS ONLY &#8212; ANY SUPPLY TAPPED IN BETWEEN GETS NO RESISTOR</text>
+</svg>

@@ -214,6 +214,9 @@ How to fit them:
 
 Terminate the two ends only; a terminator on a middle unit just loads the bus.
 
+There is a drawing of both ends, and of the resistor on a screw-terminal
+breakout, in [`wiring-diagram.md`](wiring-diagram.md#termination).
+
 Keep the cable away from the AC input and the battery leads, and do not run it
 in the same bundle as anything switching hard.
 

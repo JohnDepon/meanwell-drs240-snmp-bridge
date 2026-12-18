@@ -68,6 +68,18 @@ plug — one twisted pair across 6 and 7, anything else on 8.
 | Mode selection | **RS485** (not RS232) | Ships in either position. In RS232 the same four wires carry TXD and RXD instead, and the PSU will never answer. |
 | Termination | **120R** (not NC) | You are one end of the bus. The resistor lowers the line impedance, which cuts the voltage that interference develops across it — worth having at any length. |
 
+## Termination
+
+**Where the 120 Ω actually goes**
+
+![The RS-485 bus seen end to end, showing where its two terminators go. At the left the Waveshare adapter has its own 120 ohm terminator built in, switched in with the 120R switch; it is a switch, not a resistor you fit. Three conductors leave it: white/blue for pin 6 (D minus), blue for pin 7 (D plus) and brown for pin 8 (ground). Part way along, a terminal block junction lands all three and a short stub, kept under 20 centimetres, drops off to the first DRS-240; that supply gets no resistor. The run continues to the last DRS-240 at the far end, and a 120 ohm resistor is fitted across the white/blue and blue conductors, that is RJ45 pins 6 and 7, right at it. A close-up below shows the same resistor screwed across terminals 6 and 7 of a screw-terminal breakout on the RJ45 lead, with terminal 8, ground, left alone.](img/bus-termination.svg)
+
+Two terminators, one at each end of the bus, and nothing in between. At the
+adapter it is the **120R switch** — there is nothing to solder. At the far
+supply it is a real **120 Ω resistor across pins 6 and 7**, the two halves of
+the signal pair; pin 8 is ground and takes nothing. A supply hanging off a
+stub part way along the chain gets no resistor at all.
+
 ## Details that bite
 
 **Four things worth knowing**
