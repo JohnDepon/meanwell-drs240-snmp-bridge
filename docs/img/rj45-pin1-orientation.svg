@@ -1,6 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 230" width="520" height="230" role="img">
-  <title>An RJ45 plug seen from the contact face with the latch pointing away. Pins number 1 to 8 from left to right, with T568B conductor colours below each: white/orange, orange, white/green, blue, white/blue, green, white/brown, brown. Pins 6, 7 and 8 are highlighted as the ones in use.</title>
+  <title>An RJ45 plug seen from the contact face with the latch pointing away. Pins number 1 to 8 from left to right. The colours below each pin are the standard T568B order - white/orange, orange, white/green, blue, white/blue, green, white/brown, brown - shown only to help orient the plug, not to say which conductor to use. Pins 6, 7 and 8 are highlighted as the three pins in use.</title>
   <style>
+    svg { --rule: #CFD7DD; --accent: #A8672C;
+          --w-green: #2A8355; --w-brown: #7A4A2B; --w-white: #FFFFFF; }
     .fig-bg  { fill: #FFFFFF; }
     .t-pin   { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 600; fill: #121820; }
     .t-nc    { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 400; fill: #7A8994; letter-spacing: .08em; }
@@ -82,5 +84,5 @@
           <text class="t-sub" x="381" y="196" text-anchor="middle">7</text>
           <text class="t-sub" x="433" y="196" text-anchor="middle">8</text>
           <line x1="312" y1="206" x2="450" y2="206" stroke="currentColor" stroke-width="1.6" style="color: var(--accent)"/>
-          <text class="t-brow" x="381" y="224" text-anchor="middle">THE THREE YOU NEED</text>
+          <text class="t-brow" x="381" y="224" text-anchor="middle">THE THREE PINS YOU NEED</text>
 </svg>

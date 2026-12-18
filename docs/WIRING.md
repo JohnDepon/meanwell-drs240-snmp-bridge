@@ -70,51 +70,113 @@ the supply. It is recommended to establish a common ground for the
 communication system to increase its communication reliability by using
 GND_AUX (PIN 8)."*
 
-### Making the cable from a standard patch lead
+### Making the cable
 
-Cut one end off an ordinary **T568B** Ethernet patch cable and you get the
-right conductors on the right pins for free — this is exactly what MEAN WELL's
-own cable does, and the datasheet lists the same colours:
+Two rules decide whether this link works, and both are about the cable, not
+the software:
 
-| RJ45 pin | T568B colour | Goes to |
-|---|---|---|
-| 6 | **Green** | `B-/RX` |
-| 7 | **White/Brown** | `A+/TX` |
-| 8 | **Brown** | `GND` |
+1. **D+ and D− must be the two conductors of one twisted pair.**
+2. **GND-AUX takes a wire from a different pair.**
 
-Cut back and insulate the other five conductors; do not leave them shorted
-together.
+RS-485 is differential: the receiver reads only the difference between D+ and
+D− and ignores whatever both share. That rejection is the whole reason RS-485
+survives electrically noisy places, and it only works if both conductors pick
+up the *same* interference. Twisting is what guarantees that — each wire
+spends half its length in each position, so an incoming field hits both
+equally and cancels in the difference.
 
-> Check the colours on your particular cable rather than trusting the table
-> blindly — T568A swaps the green and orange pairs, which moves pin 6 to
-> orange. Pins 7 and 8 (the brown pair) are the same in both standards.
+> **Do not build this from a ready-made patch lead.** A straight-through patch
+> cable is wired pin-to-pin on T568B colours, which puts pin 6 on the **green**
+> pair (twisted with pin 3) and pin 7 on the **brown** pair (twisted with pin
+> 8). The DRS-240 fixes D− on pin 6 and D+ on pin 7, so any off-the-shelf
+> patch lead splits the differential pair across two pairs *by construction* —
+> D− twisted against a dead conductor, D+ against ground. You cannot patch
+> around it; the mapping is inside the cable. The result is two independent
+> aerials feeding a differential receiver.
+
+Plain untwisted hook-up wire is worse still: it has no cancellation at all.
+It can work on a short bench run in a quiet room, and it fails badly anywhere
+with real RF about (see [High-RF sites](#high-rf-and-electrically-hostile-sites)).
+
+#### You only need one RJ45 end per cable
+
+The Waveshare side is screw terminals, so that end is bare conductors. Only
+the supply end needs a plug — and you choose what lands on pins 6 and 7:
+
+| RJ45 pin | Signal | Use a conductor from | Example (Cat5e) |
+|---|---|---|---|
+| **7** | D+ / DA | one twisted pair … | blue |
+| **6** | D− / DB | … the *other half* of that same pair | white/blue |
+| **8** | GND-AUX | any other pair | brown |
+
+Any pair will do — blue is simply the easiest to keep track of. Cut back and
+insulate the remaining conductors; do not leave them shorted together.
+
+#### Three ways to make that end, laziest first
+
+1. **RJ45 screw-terminal breakout adapter.** A small board with an RJ45 plug
+   on one side and eight screw terminals on the other. No crimp tool, no
+   soldering, and the terminals give you somewhere to land the terminating
+   resistor. Search for "RJ45 to screw terminal breakout".
+2. **RJ45 keystone jack.** Punch the cable down with your own pin mapping,
+   punch the resistor across 6 and 7, then a short stub patch lead to the
+   supply. Needs a punch-down tool.
+3. **Crimp your own plug**, resistor tucked inside the shell alongside the pin
+   6 and pin 7 conductors. Cheapest in parts, fiddliest in practice. Use
+   stranded-rated plugs if you cut up patch cable, and shielded plugs for FTP.
 
 ### If it does not talk
+
+Read the symptom before you touch anything — silence and corruption have
+different causes:
+
+| Symptom | Likely cause |
+|---|---|
+| `probe` finds nothing, no errors at all | A+/B− swapped, or no power to the supply |
+| CRC errors, garbled strings, wrong function codes | Signal integrity — cable, topology or termination |
+| Two supplies answering as one, CRC errors | Both left at the factory `0x83` |
 
 If `drs240 probe` finds nothing, **swap A+ and B− first**. RS-485 polarity
 labelling is inconsistent across the industry and a reversed pair produces
 exactly this symptom — silence, no errors. It cannot damage anything.
+
+If instead you get *replies that are corrupt rather than absent* — CRC
+mismatches, fragments of a readable model name, function codes that are really
+payload bytes — the bus is delivering bytes with the wrong bits in them. That
+is a physical-layer fault, and no amount of `retries` will fix it: a poll
+cycle is roughly a dozen transactions, so even a 90 %-good link completes only
+about a third of its cycles. Go and look at the cable.
 
 ## More than one DRS-240 on the bus
 
 RS485 is a multi-drop bus, and the bridge polls up to four supplies through a
 single adapter. Wire them as a daisy chain, not a star:
 
+**A DRS-240 has only one RJ45 jack, so the chain cannot loop in and out of
+it.** You need a junction next to each supply except the last, and a small
+**terminal block** (WAGO lever nuts or a DIN screw block) is far easier than
+RJ45 couplers:
+
 ```
-  Waveshare             DRS-240 "a"           DRS-240 "b"
-  120R switch ON        no terminator         120 Ω across pins 6-7
-  ┌──────────┐         ┌───────────┐         ┌───────────┐
-  │ A+  ──────┼────────┼─ pin 7 ───┼────────┼─ pin 7     │
-  │ B-  ──────┼────────┼─ pin 6 ───┼────────┼─ pin 6     │
-  │ GND ──────┼────────┼─ pin 8 ───┼────────┼─ pin 8     │
-  └──────────┘         └───────────┘         └───────────┘
-    one bus end             middle              far bus end
+  Waveshare              junction by "a"            DRS-240 "b"
+  120R switch ON         (terminal block)           far bus end
+  ┌──────────┐                  │                  ┌───────────┐
+  │ A+  ──────┼──── blue ───────┼──── blue ────────┼─ pin 7    │
+  │ B-  ──────┼──── white/blue ─┼──── white/blue ──┼─ pin 6    │  120 Ω
+  │ GND ──────┼──── brown ──────┼──── brown ───────┼─ pin 8    │  across 6-7
+  └──────────┘                  │                  └───────────┘
+   one bus end                  └── stub, under 20 cm
+                                    └─ pins 7 / 6 / 8 ─> DRS-240 "a"
 ```
 
-Every supply is a tap on the same pair. With RJ45 plugs the practical way to
-do that is a punch-down block or an inline coupler per supply, with a short
-stub to each one — keep the stubs under about 20 cm, because a long stub is a
-reflection the terminators cannot absorb.
+Keep D+ and D− on one twisted pair the whole way, through the junction and
+on to the next supply — the pair must stay a pair, not just at the ends.
+
+Every supply is a tap on the same pair, and each one hangs off a **stub**.
+Keep stubs under about 20 cm: a long stub is a reflection the terminators
+cannot absorb. A "Y" — one cable from the adapter splitting into two equal
+legs — is not a bus; it is two long stubs and no defined ends, which leaves
+nowhere correct to terminate. Convert it to a chain.
 
 Each supply also needs **its own address**, strapped on CN1 (see below). Two
 left at the factory `0x83` answer the same request simultaneously, and the
@@ -123,19 +185,71 @@ address".
 
 ## Termination
 
-At 115200 baud this is a short bus, so termination matters more than people
-expect. The manual recommends 120 Ω at **both** ends:
+The manual recommends 120 Ω at **both** ends, and there are two separate
+reasons to fit it. Being clear about which one applies to you saves chasing
+the wrong fault:
+
+- **Reflections.** This is the textbook reason, and on a short bus it is the
+  weaker one. A signal travels about 5 ns per metre, so a 3 m leg is a 30 ns
+  round trip against an 8.7 µs bit period at 115200 — reflections have long
+  since settled before the bit is sampled. Below roughly 10 m, missing
+  terminators are unlikely to be what is breaking you.
+- **Noise immunity.** This one matters at any length. An unterminated line is
+  high-impedance, so interference coupled into it develops a large voltage.
+  Terminate both ends and the line sits at about 60 Ω, where the same induced
+  current produces far less voltage. **On an electrically hostile site,
+  terminate even a two-metre bus** — you are fitting the resistors for this
+  reason, not for the reflections.
+
+How to fit them:
 
 - **Adapter end:** flip the 120R switch on the Waveshare to ON.
-- **Far end:** the DRS-240 has no internal terminator. For a single supply a
-  metre or two away you will usually be fine without one. For anything longer,
-  for a chain of several supplies, or if you see `drsPollErrors` climbing, fit
-  a 120 Ω resistor across RJ45 pins 6 and 7 of the **last** supply in the
-  chain — easiest inside the plug shell, or in an inline coupler. Terminate
-  the two ends only; a terminator on a middle unit just loads the bus.
+- **Far end:** the DRS-240 has no internal terminator. Fit a 120 Ω resistor
+  (¼ W; 5 % tolerance is fine) across RJ45 pins 6 and 7 of the **last** supply
+  in the chain. If you built the cable end on a screw-terminal breakout, just
+  screw the resistor across terminals 6 and 7; otherwise it goes in the plug
+  shell, a keystone jack, or an inline coupler. The resistor sits in parallel
+  with the supply's receiver, which is high-impedance, so it terminates the
+  line correctly.
+
+Terminate the two ends only; a terminator on a middle unit just loads the bus.
 
 Keep the cable away from the AC input and the battery leads, and do not run it
 in the same bundle as anything switching hard.
+
+## High-RF and electrically hostile sites
+
+Transmitter parks, industrial plant, anywhere with big switching loads or a
+site earth that carries real current. The bridge has been run at an antenna
+park carrying FM, TV, GSM and 5G, and the lessons were expensive:
+
+**Symptoms.** Not silence — *corruption*. Every request gets an answer, the
+replies are the right length, and the bits inside them are wrong. You will see
+CRC mismatches, "unexpected function code" where the byte is really part of a
+string payload, and fragments of a readable model name. An idle bus can be
+perfectly quiet while a driven one is unusable, because the receiver's
+failsafe bias holds the line firmly when nobody is transmitting.
+
+**What actually fixed it, in order of effect:**
+
+1. **Shielded twisted pair, D+ and D− on one pair.** Cat5e FTP is adequate;
+   proper 120 Ω RS-485 cable (Belden 9841, 3105A) is better. This is the big
+   one — untwisted conductors have no common-mode rejection at all, and a few
+   metres of parallel wire is an efficient aerial at VHF and UHF.
+2. **An isolated RS-485 adapter.** GND-AUX on pin 8 bonds the Pi's ground to
+   the supplies', and a site earth system can carry substantial RF current.
+   Isolation breaks the loop and protects the hardware.
+3. **A real daisy chain**, not a Y, with short stubs.
+4. **Terminate both ends**, for the noise-immunity reason above.
+5. **Shield earthed at the adapter end only** — earthing both ends invites
+   current to flow through the shield.
+6. **Ferrite clamps** at both cable ends; route away from feeder runs and
+   cross them at right angles.
+
+**What does not help:** raising `retries`. A poll cycle is roughly a dozen
+Modbus transactions, so cycle success is the per-transaction rate raised to
+the twelfth power. On a badly corrupted link no retry count recovers it, and
+on a healthy one the default `retries = 2` is already plenty.
 
 ## Serial parameters
 
