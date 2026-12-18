@@ -199,6 +199,9 @@
   .s-blue   { stroke: var(--w-blue); }
   .s-black  { stroke: var(--w-black); }
   .s-red    { stroke: var(--w-red); }
+  .term-body { fill: var(--surface); stroke: var(--accent); stroke-width: 1.6; }
+  .term-lead { stroke: var(--accent); stroke-width: 1.6; }
+  .t-term    { font-family: var(--mono); font-size: 11px; font-weight: 600; fill: var(--accent); letter-spacing: .1em; }
 
   /* ---- table ---- */
   .table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
@@ -345,7 +348,7 @@
     <figure class="diagram-main">
       <div class="scroller">
         <svg viewBox="0 0 960 440" role="img"
-             aria-label="Wiring run from a DRS-240 RJ45 plug to a Waveshare USB-to-RS485 adapter. RJ45 pins 6 and 7 must be the two conductors of one twisted pair: pin 6 (white/blue) joins the adapter's yellow B-minus lead and pin 7 (blue) joins the blue A-plus lead. Pin 8 (brown, from any other pair) joins the black ground lead. Pins 1 to 5 are unused and the adapter's red 5 volt lead is left unconnected.">
+             aria-label="Wiring run from a DRS-240 RJ45 plug to a Waveshare USB-to-RS485 adapter. RJ45 pins 6 and 7 must be the two conductors of one twisted pair: pin 6 (white/blue) joins the adapter's yellow B-minus lead and pin 7 (blue) joins the blue A-plus lead. Pin 8 (brown, from any other pair) joins the black ground lead. Pins 1 to 5 are unused and the adapter's red 5 volt lead is left unconnected. The bus is terminated at both ends: the adapter's own 120R switch at this end, and a 120 ohm resistor across pins 6 and 7 at the last supply.">
 
           <!-- eyebrows -->
           <text class="t-brow" x="70" y="26">DRS-240 &#183; RJ45 PLUG</text>
@@ -364,6 +367,7 @@
           <rect class="contact-live" x="92" y="269" width="76" height="16" rx="2"/>
           <rect class="contact-live" x="92" y="311" width="76" height="16" rx="2"/>
           <rect class="contact-live" x="92" y="353" width="76" height="16" rx="2"/>
+
 
           <!-- pin numbers -->
           <text class="t-pin" x="60" y="72"  text-anchor="end">1</text>
@@ -395,6 +399,8 @@
           <text class="t-sub"  x="300" y="306">pin 7 &#183; D+ / DA</text>
           <text class="t-sub"  x="300" y="348">pin 8 &#183; GND-AUX</text>
           <text class="t-brow" x="186" y="392">ONE TWISTED PAIR &#8212; PINS 6 &amp; 7</text>
+          <text class="t-term" x="800" y="252" text-anchor="end">120R SWITCH IN</text>
+          <text class="t-term" x="70" y="424">TERMINATE BOTH ENDS ONLY &#8212; 120R SWITCH AT THE ADAPTER, 120 &#8486; ACROSS PINS 6 &amp; 7 AT THE LAST SUPPLY</text>
 
           <!-- join zone -->
           <rect class="join-box" x="436" y="250" width="122" height="138" rx="8"/>
