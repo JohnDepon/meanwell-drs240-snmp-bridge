@@ -122,8 +122,26 @@ insulate the remaining conductors; do not leave them shorted together.
    punch the resistor across 6 and 7, then a short stub patch lead to the
    supply. Needs a punch-down tool.
 3. **Crimp your own plug**, resistor tucked inside the shell alongside the pin
-   6 and pin 7 conductors. Cheapest in parts, fiddliest in practice. Use
-   stranded-rated plugs if you cut up patch cable, and shielded plugs for FTP.
+   6 and pin 7 conductors. Cheapest in parts, fiddliest in practice, and the
+   one with a trap in it — see below. Use shielded plugs for FTP.
+
+> **The Waveshare's leads are stranded, and an ordinary RJ45 plug is not made
+> for stranded wire.** The contacts in a plug sold for patch panels and wall
+> runs are shaped to straddle a single solid core and bite into it. Crimped
+> onto stranded conductors they usually catch a few strands off to one side:
+> the joint passes a continuity test on the bench, then walks out of contact
+> later under vibration or thermal cycling. This is the most common way to
+> build an intermittent link out of otherwise correct wiring, and it is easy
+> to do here because the adapter's flying leads invite a plug straight onto
+> them.
+>
+> If you crimp, buy plugs **explicitly rated for stranded conductors** — a
+> different part from the solid-core ones, usually the same price. **Do not
+> tin the ends first:** solder cold-flows under the contact pressure and the
+> fault comes back weeks later, which is far worse to chase the second time.
+>
+> The screw-terminal breakout avoids the whole problem, which is why it is
+> first on the list: stranded wire under a screw is what stranded wire wants.
 
 ### If it does not talk
 
@@ -132,7 +150,8 @@ different causes:
 
 | Symptom | Likely cause |
 |---|---|
-| `probe` finds nothing, no errors at all | A+/B− swapped, or no power to the supply |
+| `probe` finds nothing, ever, no errors at all | A+/B− swapped, or no power to the supply |
+| Works for minutes, then total silence for minutes, then works again | A marginal contact — see below |
 | CRC errors, garbled strings, wrong function codes | Signal integrity — cable, topology or termination |
 | Two supplies answering as one, CRC errors | Both left at the factory `0x83` |
 
@@ -146,6 +165,27 @@ payload bytes — the bus is delivering bytes with the wrong bits in them. That
 is a physical-layer fault, and no amount of `retries` will fix it: a poll
 cycle is roughly a dozen transactions, so even a 90 %-good link completes only
 about a third of its cycles. Go and look at the cable.
+
+There is a third signature, and it is the one that wastes the most time
+because it looks like software: the link **works perfectly, then goes
+completely silent for minutes, then works perfectly again**, with nothing in
+between. Not one corrupt byte, and the supply's nameplate reads cleanly
+whenever it is up. That pattern is mechanical. Noise produces garbage, and a
+wiring error never works at all; only a contact does both perfect and
+absolutely dead. The usual cause is a stranded conductor in a solid-core RJ45
+plug (above), and the usual trigger is the supply's own heat cycling the
+joint — a DRS-240 at half load runs an internal temperature near 60 °C.
+
+The test takes one second and is not arguable: **wiggle the plug while
+watching the log.**
+
+```bash
+journalctl -u drs240d -f -o short-iso
+```
+
+If it recovers the moment you touch it, stop looking at the software. Do not
+accept a continuity test as proof afterwards — a bad crimp passes one. Re-run
+the wiggle test on the repaired cable instead.
 
 ## More than one DRS-240 on the bus
 
