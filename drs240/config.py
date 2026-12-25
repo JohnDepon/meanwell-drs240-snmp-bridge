@@ -378,9 +378,11 @@ class Config:
             mode = os.stat(self.path).st_mode
         except OSError:
             return None
-        if mode & (stat.S_IROTH | stat.S_IRGRP):
-            return ("%s contains an SMTP password and is readable beyond its "
-                    "owner. Run: sudo chmod 0640 %s && sudo chgrp drs240 %s "
+        # Not the group's bit: 0640 root:drs240 is what lets the service read
+        # it, what installing sets, and what this message asks for.
+        if mode & stat.S_IROTH:
+            return ("%s contains an SMTP password and every user can read "
+                    "it. Run: sudo chmod 0640 %s && sudo chgrp drs240 %s "
                     "-- or move the password into [smtp] password_file."
                     % (self.path, self.path, self.path))
         return None

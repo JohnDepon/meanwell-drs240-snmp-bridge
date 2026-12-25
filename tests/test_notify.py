@@ -401,6 +401,20 @@ check("known name kept",
 check("unknown name ignored",
       svc.wants(events.Event("nonsense", "t", events.INFO, state)), False)
 
+section("a password every user can read is pointed out")
+if os.name == "posix":
+    cfg = make_config(smtp={"password": "x"})
+    with tempfile.NamedTemporaryFile() as handle:
+        cfg.path = handle.name
+        os.chmod(handle.name, 0o644)
+        check("0644", "sudo chmod 0640" in (cfg.warn_about_permissions() or ""),
+              True)
+        os.chmod(handle.name, 0o640)
+        check("0640, as the warning asks for", cfg.warn_about_permissions(),
+              None)
+else:
+    note("skipped: needs Unix file permissions")
+
 section("notification disabled by default")
 svc = notify.NotificationService(make_config())
 check("not enabled", svc.enabled, False)
