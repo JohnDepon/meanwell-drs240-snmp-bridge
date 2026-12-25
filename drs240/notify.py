@@ -335,8 +335,8 @@ class SmtpTransport:
             # "Temporary failure in name resolution" points nowhere useful.
             raise DeliveryError(
                 "%s: %s. If the name resolves fine from a shell, check "
-                "RestrictAddressFamilies in /etc/systemd/system/"
-                "drs240d.service -- it must include AF_INET."
+                "RestrictAddressFamilies in `systemctl cat drs240d` -- it must "
+                "include AF_INET."
                 % (self.describe(), exc))
         except (smtplib.SMTPException, OSError, socket.error) as exc:
             raise DeliveryError("%s: %s" % (self.describe(), exc))

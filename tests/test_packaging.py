@@ -146,14 +146,16 @@ check("they are read", (changed.interval, changed.notify_to),
       (30.0, ["rack-a@example.org"]))
 check("  and allowed in this file", changed.warnings, [])
 
-section("systemd is told which exit status not to retry")
+section("the service file")
 from drs240 import cli  # noqa: E402
 
 with open(os.path.join(ROOT, "systemd", "drs240d.service"),
           encoding="utf-8") as handle:
-    check("RestartPreventExitStatus matches EX_CONFIG",
-          "\nRestartPreventExitStatus=%d\n" % cli.EX_CONFIG in handle.read(),
-          True)
+    service = handle.read()
+check("RestartPreventExitStatus matches EX_CONFIG",
+      "\nRestartPreventExitStatus=%d\n" % cli.EX_CONFIG in service, True)
+check("stops before the network does, or the last mail is lost",
+      "\nAfter=network.target nss-lookup.target\n" in service, True)
 
 section("the repository describes no particular installation")
 check("no unit files shipped",

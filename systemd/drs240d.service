@@ -16,6 +16,13 @@ Documentation=file:/opt/drs240/README.md
 # un-started at boot while `systemctl start` still works by hand. The
 # default dependencies already order this after basic.target.
 #
+# systemd stops things in the reverse of the order it starts them, so this is
+# what keeps the network and DNS up until the last mail has gone out. Without
+# it a reboot took the network down while that mail was being sent: the mail
+# was lost and the shutdown hung for 30 seconds. Not network-online.target,
+# which would hold monitoring back at boot when there is no network.
+After=network.target nss-lookup.target
+
 # Wait for the USB serial adapter. Wants, not Requires: with the adapter
 # unplugged this still starts, reports every UPS as unreachable over SNMP, and
 # picks the adapter up when it appears. Adjust if you use a by-id path -- see
