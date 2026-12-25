@@ -49,4 +49,4 @@ def make_config(**overrides):
     for section_name, values in overrides.items():
         for key, value in values.items():
             parser.set(section_name, key, str(value))
-    return Config(parser)
+    return Config(parser, unit="ups1")

@@ -23,7 +23,7 @@ from drs240 import config as config_module  # noqa: E402
 from drs240 import daemon  # noqa: E402
 from drs240.modbus import RtuMaster  # noqa: E402
 
-UNIT_A = """\
+PRIMARY = """\
 [modbus]
 slave_id = 0x83
 
@@ -34,10 +34,10 @@ port = 1161
 name = Rack A
 
 [notify]
-subject = [{unit}] {severity}: {title}
+to = rack-a@example.org
 """
 
-UNIT_B = """\
+BACKUP = """\
 [modbus]
 slave_id = 0x82
 
@@ -50,14 +50,14 @@ name = Rack B
 
 
 def write_tree():
-    """A config tree: drs240.conf plus units/a.conf and units/b.conf."""
+    """A config tree: drs240.conf plus one file per supply."""
     root = tempfile.mkdtemp()
     base = os.path.join(root, "drs240.conf")
     with open(base, "w") as handle:
         handle.write("[modbus]\nport = simulated\nmin_interval = 0\n"
-                     "slave_id = 0x83\n\n[smtp]\nhost = mail.example.com\n")
+                     "\n[smtp]\nhost = mail.example.com\n")
     os.mkdir(os.path.join(root, "units"))
-    for name, body in (("a", UNIT_A), ("b", UNIT_B)):
+    for name, body in (("primary", PRIMARY), ("backup", BACKUP)):
         with open(os.path.join(root, "units", "%s.conf" % name), "w") as handle:
             handle.write(body)
     return base
@@ -68,8 +68,10 @@ section("config layering")
 
 base_path = write_tree()
 units = config_module.load_units(base_path)
+units.reverse()  # sorted by name; primary first reads better below
 
-check("two units found", [u.unit for u in units], ["a", "b"])
+check("two units found", [u.unit for u in units],
+      ["primary", "backup"])
 check("slave_id comes from the unit file", [u.slave_id for u in units],
       [0x83, 0x82])
 check("port is inherited from drs240.conf",
@@ -78,23 +80,12 @@ check("smtp host is inherited", units[1].smtp_host, "mail.example.com")
 check("snmp ports differ", [u.snmp_port for u in units], [1161, 1162])
 check("state files are derived from the unit name",
       [os.path.basename(u.state_file) for u in units],
-      ["state-a.json", "state-b.json"])
+      ["state-primary.json", "state-backup.json"])
 check("unit sets its own [ups] name",
       [u.get("ups", "name") for u in units], ["Rack A", "Rack B"])
-note("b.conf has no [notify] section, so it inherits the shared default")
-check("subject overridden only where set",
-      units[0].notify_subject != units[1].notify_subject, True)
-
-section("a single-unit tree still has exactly one unit")
-lone = tempfile.mkdtemp()
-lone_path = os.path.join(lone, "drs240.conf")
-with open(lone_path, "w") as handle:
-    handle.write("[modbus]\nport = simulated\n")
-only = config_module.load_units(lone_path)
-check("one unit", len(only), 1)
-check("named default", only[0].unit, "default")
-check("keeps the plain state file path",
-      os.path.basename(only[0].state_file), "state.json")
+check("[notify] overridden only where set",
+      [u.notify_to for u in units], [["rack-a@example.org"], []])
+check("nothing was in the wrong file", [u.warnings for u in units], [[], []])
 
 # --------------------------------------------------------------------------
 section("two pollers, one shared bus master")
@@ -127,7 +118,7 @@ for poller in pollers:
 
 check("both polls succeeded", [s["ok"] for s in states], [True, True])
 check("each state is tagged with its unit",
-      [s["unit"] for s in states], ["a", "b"])
+      [s["unit"] for s in states], ["primary", "backup"])
 check("each state records its own slave",
       [s["slave_id"] for s in states], [0x83, 0x82])
 check("state files are distinct paths",
@@ -143,12 +134,12 @@ section("one unit failing does not take the other down")
 # than inherit the error.
 sim.SLAVES.discard(0x82)
 bad = pollers[1].poll_once()
-check("b now fails", bad["ok"], False)
+check("backup now fails", bad["ok"], False)
 check("the shared port was closed", master.is_open, False)
 good = pollers[0].poll_once()
-check("a still polls fine", good["ok"], True)
-check("a's error count is untouched", good["poll_errors"], 0)
-check("b's error count went up", bad["poll_errors"], 1)
+check("primary still polls fine", good["ok"], True)
+check("primary's error count is untouched", good["poll_errors"], 0)
+check("backup's error count went up", bad["poll_errors"], 1)
 sim.SLAVES.add(0x82)
 
 section("concurrent polling is serialised by the master")
@@ -173,37 +164,37 @@ for thread in threads:
 for thread in threads:
     thread.join(30)
 
-check("every poll on both units succeeded", results, {"a": True, "b": True})
+check("every poll on both units succeeded", results,
+      {"primary": True, "backup": True})
 
 section("a per-unit process resolves its own layered config")
 # The SNMP helpers run one process per supply. They used to be handed
 # DRS240_CONFIG=.../units/<name>.conf, but load() stops at the first file that
-# exists, so the unit file was read INSTEAD of drs240.conf -- the helper lost
-# [poll] state_file, looked for /run/drs240/state.json, found nothing and
-# served "communications lost" against a perfectly healthy poller.
+# exists, so the unit file was read INSTEAD of drs240.conf -- the helper
+# looked for the wrong state file, found nothing and served "communications
+# lost" against a perfectly healthy poller.
 os.environ["DRS240_CONFIG"] = base_path
 try:
-    os.environ["DRS240_UNIT"] = "b"
+    os.environ["DRS240_UNIT"] = "backup"
     picked = config_module.load_unit()
-    check("picks the unit named in $DRS240_UNIT", picked.unit, "b")
+    check("picks the unit named in $DRS240_UNIT", picked.unit, "backup")
     check("  with that unit's state file",
-          os.path.basename(picked.state_file), "state-b.json")
+          os.path.basename(picked.state_file), "state-backup.json")
     check("  and the SHARED settings still layered in",
           (picked.port, picked.smtp_host), ("simulated", "mail.example.com"))
     check("  and that unit's own slave", picked.slave_id, 0x82)
 
+    check("an explicit name wins",
+          config_module.load_unit("primary").unit, "primary")
     os.environ.pop("DRS240_UNIT")
-    check("no DRS240_UNIT falls back to the first unit",
-          config_module.load_unit().unit, "a")
-    check("an explicit name wins", config_module.load_unit("b").unit, "b")
-
-    try:
-        config_module.load_unit("nope")
-        bad = None
-    except KeyError as exc:
-        bad = str(exc)
-    check("an unknown unit raises, listing what exists",
-          bad is not None and "a" in bad and "b" in bad, True)
+    for label, wanted in (("no name at all is refused, not guessed", None),
+                          ("an unknown name is refused", "nope")):
+        try:
+            config_module.load_unit(wanted)
+            refusal = ""
+        except config_module.ConfigError as exc:
+            refusal = str(exc)
+        check(label, "backup, primary" in refusal, True)
 finally:
     os.environ.pop("DRS240_UNIT", None)
     os.environ.pop("DRS240_CONFIG", None)
@@ -217,23 +208,16 @@ from drs240 import notify, upsmib  # noqa: E402
 
 sim.reset()
 sim.SLAVES.add(0x82)
-state_b = pollers[1].poll_once()
-event = ev.EventDetector().startup_event(state_b)
+backup_state = pollers[1].poll_once()
+event = ev.EventDetector().startup_event(backup_state)
 
 subject = notify.render_subject("[{unit}] {severity}: {title}", event,
-                                "testhost", state_b.get("info", {}))
-check("{unit} resolves in the subject", subject.startswith("[b] "), True)
+                                "testhost", backup_state.get("info", {}))
+check("{unit} resolves in the subject", subject.startswith("[backup] "), True)
 check("no fallback was used", ": " in subject and "{" not in subject, True)
 
 body = notify.render_body(event, upsmib.UpsProfile(), "testhost")
-check("body names the unit", "Unit:              b" in body, True)
-
-state_a = pollers[0].poll_once()
-state_a["unit"] = "default"
-lone_event = ev.EventDetector().startup_event(state_a)
-lone_body = notify.render_body(lone_event, upsmib.UpsProfile(), "testhost")
-check("single-unit body has no Unit line", "Unit:" in lone_body, False)
-note("a one-supply install reads exactly as it did before")
+check("body names the unit", "Unit:              backup" in body, True)
 
 section("every log line about a unit names that unit")
 # Two identical supplies on one bus, and a warning that does not say which
@@ -280,7 +264,7 @@ finally:
 
 check("the pollers logged something at all", bool(captured.records), True)
 stray = sorted({r.name for r in captured.records
-                if r.name.rsplit(".", 1)[-1] not in ("a", "b")})
+                if r.name.rsplit(".", 1)[-1] not in ("primary", "backup")})
 check("no line fell back to a logger without a unit", stray, [])
 components = sorted({r.name.rsplit(".", 1)[0] for r in captured.records})
 check("each layer keeps its own name under the unit",
@@ -288,7 +272,7 @@ check("each layer keeps its own name under the unit",
 note("logger names seen: %s" % ", ".join(sorted({r.name
                                                  for r in captured.records})))
 
-failures = [r for r in captured.records if r.name.endswith(".b")
+failures = [r for r in captured.records if r.name.endswith(".backup")
             and r.levelno >= logging.WARNING
             and "failed:" in r.getMessage()]
 repeats = [r for r in captured.records if r.levelno == logging.DEBUG

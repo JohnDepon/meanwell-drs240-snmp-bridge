@@ -164,7 +164,7 @@ def render_body(event, profile, hostname):
         lines.append("%-18s %s" % ("Serial:", info["serial"]))
     # Two DRS-240s on one bus are the same model with the same firmware, so
     # without this the only thing telling the mails apart is the serial.
-    if state.get("unit") and state["unit"] != "default":
+    if state.get("unit"):
         lines.append("%-18s %s" % ("Unit:", state["unit"]))
     lines.append("%-18s %s" % ("Monitored by:", hostname))
     lines.append("")
@@ -235,7 +235,7 @@ def render_subject(template, event, hostname, info, log=log):
     except (KeyError, IndexError, ValueError) as exc:
         log.warning("subject template %r is invalid (%s); using a default",
                     template, exc)
-        return "[%s] %s: %s" % (fields["model"], fields["severity"],
+        return "[%s] %s: %s" % (fields["unit"], fields["severity"],
                                 fields["title"])
 
 
@@ -370,7 +370,7 @@ class NotificationService:
     def __init__(self, config, hostname=None):
         self.config = config
         # One service per supply, so every line it writes names that supply.
-        self.log = unit_logger("notify", getattr(config, "unit", "default"))
+        self.log = unit_logger("notify", config.unit)
         self.hostname = hostname or socket.gethostname()
         self.enabled = config.notify_enabled and config.notify_method != "none"
         self.profile = upsmib.UpsProfile.from_config(config)
@@ -487,9 +487,8 @@ class NotificationService:
         state = event.state or {}
         m = state.get("measurements", {})
         env.update({
-            # Which supply this is about. "default" on a single-unit install;
-            # the unit name otherwise, so one hook script can serve several.
-            "DRS240_UNIT": state.get("unit", "default"),
+            # Which supply this is about, so one hook script can serve several.
+            "DRS240_UNIT": self.config.unit or "",
             "DRS240_EVENT": event.name,
             "DRS240_TITLE": event.title,
             "DRS240_SEVERITY": event.severity,

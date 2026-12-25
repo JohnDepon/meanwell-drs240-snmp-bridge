@@ -1,0 +1,139 @@
+###############################################################################
+# One DRS-240
+###############################################################################
+# Everything about one UPS is in this file, and nothing about it is anywhere
+# else. What the supplies share -- the serial port, poll timing, mail, logging
+# -- is in drs240.conf. Each UPS on the bus has a file like this one, in
+# /opt/drs240/etc/units/. With a single UPS there is a single file.
+#
+# CREATING ONE
+#   The easy way detects the connected supplies, asks about each and writes
+#   the files:
+#
+#       sudo drs240 setup
+#
+#   By hand, copy the template and edit the copy:
+#
+#       sudo install -m 0640 -g drs240 /opt/drs240/etc/unit.conf.dist \
+#           /opt/drs240/etc/units/ups1.conf
+#       sudo nano /opt/drs240/etc/units/ups1.conf
+#
+#   Always to check: slave_id, name, battery_capacity_ah, port and allow. The
+#   rest works as it is.
+#
+# THE FILE NAME IS THE UNIT NAME
+#   ups1.conf is the unit "ups1" in log lines, in mail, in
+#   `drs240 --unit ups1`, and in SNMP, where its sysName is drs240-ups1. Use
+#   something you will recognise at 3am: primary-ups.conf, backup-ups.conf,
+#   rack-a.conf. Letters, digits, - and _ only, ending in .conf; a file with
+#   any other ending is not read. To rename a unit, rename the file.
+#
+# APPLYING CHANGES
+#       sudo systemctl restart drs240d
+#       sudo drs240 units
+#   If a value cannot be used the service does not start, and
+#   `journalctl -u drs240d -n 20` names the file and the setting.
+#
+# WRITING VALUES
+#   A value is everything after the = sign, so no quotes, and no comment on
+#   the same line. A literal % is written %%. A setting that is left out has
+#   the value shown here.
+
+[modbus]
+# The address of this supply on the RS485 bus: 0x80, 0x81, 0x82 or 0x83. No
+# two units may have the same one.
+#
+# Every DRS-240 ships as 0x83, so with one UPS there is nothing to change. The
+# address of any further supply is set with straps on its CN1 connector, not in
+# software -- see docs/WIRING.md. This line has to match the straps; it does
+# not change them.
+#
+# To see which addresses answer:
+#     sudo systemctl stop drs240d
+#     sudo drs240 probe
+#     sudo systemctl start drs240d
+slave_id = 0x83
+
+[ups]
+# What this UPS is called in SNMP (upsIdentName). Free text.
+name = DRS-240 DC UPS
+
+# What it powers (upsIdentAttachedDevices). Free text, may be blank.
+# For example: Core switch, router, cameras
+attached_devices =
+
+# The capacity in amp-hours of the battery bank connected to this UPS. It is
+# the one thing the UPS cannot measure, and the runtime estimate depends on it.
+# At 0 no estimate is published.
+#
+# Use the figure for the whole bank. Batteries in series add up in voltage, not
+# in capacity; strings in parallel add up in capacity:
+#     two 12 V 100 Ah in series (one 24 V string)    100
+#     two such strings in parallel                   200
+battery_capacity_ah = 0
+
+# How much of that capacity is usable at a real discharge rate, 0 to 1. 0.8
+# suits a healthy lead-acid bank. Lower it if a real outage runs out sooner
+# than estimated, and as the batteries age.
+battery_derate = 0.8
+
+# Published as upsConfigLowBattTime, for monitoring systems that read it. It
+# does not trigger anything here: the low battery alarm goes by voltage, about
+# 1 V above the cut-off set in a 24 V supply.
+low_battery_minutes = 5
+
+# Nominal mains voltage, published as upsConfigInputVoltage. Information only.
+nominal_input_voltage = 230
+
+# Ratings. Leave these blank to use the datasheet values for the model the
+# supply reports: for a DRS-240-24 that is 24 V, 10 A, 240 W and a 24 V
+# battery. Fill one in only to override it. rated_output_power is what 100%
+# load means; nominal_battery_voltage is what the charge percentage is worked
+# out from.
+nominal_output_voltage =
+rated_output_current =
+rated_output_power =
+nominal_battery_voltage =
+
+[snmp]
+# Each UPS is a device of its own to LibreNMS: this host's address, plus this
+# port. Every unit needs a different one, from 1024 to 65535; 1161, 1162, ...
+# is the convention. Port 161 stays with the host's own snmpd. If you change it
+# later, change it in LibreNMS too.
+port = 1161
+
+# The SNMP v2c community, which works like a password for reading. No spaces,
+# quotes or #. Access is read-only; nothing can be changed over SNMP.
+community = drs240
+
+# Who may use it, separated by commas: IPv4 addresses, networks such as
+# 192.0.2.0/24, or host names. ADD THE ADDRESS OF YOUR LIBRENMS POLLER, or it
+# gets no answer at all. 127.0.0.1 lets you test on this host:
+#     snmpwalk -v2c -c drs240 localhost:1161 .1.3.6.1.2.1.33
+# For example: 127.0.0.1, 192.0.2.5
+allow = 127.0.0.1
+
+# Answer only on this address of the host. Blank = on all of them.
+listen =
+
+# Reported as sysLocation and sysContact. Free text.
+location =
+contact = root
+
+###############################################################################
+# Optional: settings of drs240.conf, changed for this UPS only
+###############################################################################
+# Anything in the [poll], [notify] and [smtp] sections of drs240.conf applies
+# to every UPS, and can be repeated here with another value. That file explains
+# each one. The serial port and [log] are shared and cannot be changed here.
+#
+# To use one, remove the # from its line and from the [section] line above it.
+#
+#[poll]
+#interval = 30
+#
+#[notify]
+#enabled = no
+#to = rack-a@example.org
+#subject = [Rack A] {severity}: {title}
+#events = onbattery, offbattery, battlow, battdepleted, commfail

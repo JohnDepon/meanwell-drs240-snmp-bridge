@@ -4,7 +4,7 @@
 #
 #   sudo install -m 0755 drs240-event.sh /usr/local/bin/drs240-event
 #
-# then in /opt/drs240/etc/drs240.conf, to hook every supply:
+# then in /opt/drs240/etc/drs240.conf, to hook every UPS:
 #
 #   [notify]
 #   exec = /usr/local/bin/drs240-event
@@ -12,8 +12,8 @@
 # ...or in one unit's /opt/drs240/etc/units/<name>.conf to hook only that one.
 #
 # With several DRS-240s on the bus this same script runs for all of them, once
-# per event per supply. $DRS240_UNIT says which one it is about; it is
-# "default" on a single-unit install.
+# per event per supply. $DRS240_UNIT says which one it is about: the name of
+# its unit file, without the .conf.
 #
 # It is called with the event name as $1, and runs for EVERY event, including
 # ones excluded from the `events` mail filter. It is started detached and not
@@ -26,19 +26,17 @@
 set -eu
 
 EVENT="${1:-$DRS240_EVENT}"
-UNIT="${DRS240_UNIT:-default}"
+UNIT="${DRS240_UNIT:-?}"
 LOG=/var/log/drs240-event.log
 
-# Which unit powers THIS machine. Only that one's depleted battery should take
+# Which unit powers THIS machine, e.g. "primary-ups". Only that one's depleted battery should take
 # the Pi down -- shutting down because another rack's battery ran out is a
 # self-inflicted outage. Leave it empty to shut down on any unit, which is the
 # right answer when there is only one.
 PI_UNIT=""
 
-# Name the supply in anything a human reads: "DRS-240" with one unit,
-# "DRS-240 [b]" with several.
-WHO="DRS-240"
-[ "$UNIT" = default ] || WHO="DRS-240 [$UNIT]"
+# Names the supply in anything a human reads.
+WHO="DRS-240 [$UNIT]"
 
 log() {
     printf '%s  %-10s %-20s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$UNIT" \

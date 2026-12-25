@@ -56,10 +56,9 @@ discovery:
     # second pass, and linux/freebsd/airos are only checked after that, so
     # nothing can claim the device first.
     #
-    # This value is set by `sysObjectID` in each unit's snmpd.conf under
-    # /opt/drs240/snmpd/<unit>/. Every supply reports the same one on purpose:
-    # they are the same model and want the same discovery. LibreNMS keeps the
-    # devices apart by SNMP port. It lives
+    # This value is set by `sysObjectID` in drs240/snmpd.conf.in. Every supply
+    # reports the same one on purpose: they are the same model and want the
+    # same discovery. LibreNMS keeps the devices apart by SNMP port. It lives
     # in netSnmpPlaypen (.1.3.6.1.4.1.8072.9999.9999), which no vendor MIB
     # uses, so the match is unambiguous.
     -

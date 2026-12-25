@@ -26,7 +26,7 @@ log = logging.getLogger("drs240.upsmib")
 UPS_MIB = (1, 3, 6, 1, 2, 1, 33)
 UPS_OBJECTS = UPS_MIB + (1,)
 
-# sysObjectID advertised by the UPS snmpd instance. It has to be unique enough
+# sysObjectID advertised by each UPS's snmpd. It has to be unique enough
 # that no other LibreNMS OS definition claims it; the netSnmpPlaypen arc is
 # unregistered by design, so nothing does.
 SYS_OBJECT_ID = (1, 3, 6, 1, 4, 1, 8072, 9999, 9999, 240)
@@ -187,7 +187,7 @@ def estimate_minutes(charge_percent, load_amps, capacity_ah, derate):
 
 # Leading number, ignoring anything after it. Lets the config carry the unit
 # it is written in -- "24V", "50 Ah", "0.8" all read the same -- because the
-# comments in drs240.conf quote values that way and copying one in should not
+# comments in the unit file quote values that way and copying one in should not
 # be a fault.
 _LEADING_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)")
 
@@ -242,7 +242,7 @@ class UpsProfile:
         agent down -- silently, because snmpd just reports the subtree as
         empty -- is far worse than falling back to a default and saying so.
         Warnings land in ``config_warnings``; `drs240 ups` prints them and the
-        agent logs them to stderr, which snmpd sends to the journal.
+        agent logs them to syslog.
         """
         warnings = []
 
@@ -280,7 +280,7 @@ class UpsProfile:
         profile.config_warnings = warnings
         # These come out of one unit's [ups] section, so they have to say
         # which unit's.
-        unit_log = unit_logger("upsmib", getattr(config, "unit", "default"))
+        unit_log = unit_logger("upsmib", config.unit)
         for warning in warnings:
             unit_log.warning("%s", warning)
         return profile

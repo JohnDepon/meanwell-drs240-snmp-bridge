@@ -1,7 +1,7 @@
 # Making LibreNMS see the DRS-240 as a UPS
 
-The bridge runs **one snmpd instance per power supply**, starting at port
-1161, each presenting its supply as an RFC 1628 UPS. The Raspberry Pi's own
+The bridge runs **one snmpd per power supply**, starting at port 1161, each
+presenting its supply as an RFC 1628 UPS. The Raspberry Pi's own
 snmpd on port 161 is untouched and goes on being a Linux host, so LibreNMS
 ends up with the Pi plus one device per supply hanging off it.
 
@@ -10,15 +10,13 @@ and discovers every sensor through its built-in `rfc1628` modules. There are
 no Custom OIDs to add by hand.
 
 Everything in this file is **per supply**. The patch in step 2 is installed
-once and shared by all of them; steps 1, 3 and 5 are repeated for each. If you
-are running a single supply, "unit `a` on :1161" is just the one agent and you
-can read the rest as written.
+once and shared by all of them; steps 1 and 3 are repeated for each.
 
-`drs240 units` on the Pi prints the unit names and their ports:
+`sudo drs240 units` on the Pi prints the unit names and their ports:
 
 ```
-  a            slave 0x83  snmp :1161   /run/drs240/state-a.json
-  b            slave 0x82  snmp :1162   /run/drs240/state-b.json
+  backup-ups       slave 0x82  snmp :1162   /opt/drs240/etc/units/backup-ups.conf
+  primary-ups      slave 0x83  snmp :1161   /opt/drs240/etc/units/primary-ups.conf
 ```
 
 ---
@@ -46,20 +44,20 @@ snmpget -v2c -c drs240 -On localhost:1161 \
 
 That sysObjectID is what the OS definition matches on. If it still reads
 `.1.3.6.1.4.1.8072.3.2.10` you are talking to the Pi's own snmpd on port 161,
-not a UPS instance.
+not a UPS.
 
 Every supply reports the **same** sysObjectID and sysDescr — that is the
 point, they are all the same model of UPS and all match the same OS
 definition. What distinguishes them in LibreNMS is the port, and `sysName`,
-which each instance sets from its unit name:
+which each one sets from its unit name:
 
 ```bash
-snmpget -v2c -c drs240 localhost:1161 .1.3.6.1.2.1.1.5.0   # drs240-a
-snmpget -v2c -c drs240 localhost:1162 .1.3.6.1.2.1.1.5.0   # drs240-b
+snmpget -v2c -c drs240 localhost:1161 .1.3.6.1.2.1.1.5.0   # drs240-primary-ups
+snmpget -v2c -c drs240 localhost:1162 .1.3.6.1.2.1.1.5.0   # drs240-backup-ups
 ```
 
-Repeat step 1 against every port in `drs240 units` before moving on. An
-instance that is not answering is much easier to spot here than after
+Repeat step 1 against every port in that list before moving on. An agent that
+is not answering is much easier to spot here than after
 LibreNMS has half-discovered it.
 
 ## 2. Patch LibreNMS
@@ -194,8 +192,11 @@ Once per supply:
 |---|---|
 | Hostname | the Pi's address |
 | SNMP port | **1161**, then 1162, ... — one per unit |
-| Community | whatever you set in `/opt/drs240/snmpd/<unit>/snmpd.conf` |
+| Community | `[snmp] community` in `/opt/drs240/etc/units/<name>.conf` |
 | Version | v2c |
+
+The LibreNMS server's address has to be in `[snmp] allow` in the same file, or
+the agent will not answer it. `drs240 setup` asks for both.
 
 Add the Pi itself separately on port 161 as usual. LibreNMS treats a different
 port as a different device, which is the whole mechanism here: the same
@@ -303,27 +304,25 @@ probably skipped.
 
 **Detected as `meanwell-drs` but no sensors.**
 The OS matched but UPS-MIB is not answering. Run the snmpwalk from step 1
-against that device's port. If it is empty, check that unit's instance —
-`systemctl status 'drs240-snmpd-ups@a'` and `journalctl -u
-'drs240-snmpd-ups@a'`.
+against that device's port. If it is empty, `journalctl -u drs240d | grep
+snmpd` shows what that unit's agent said.
 
 **Sensors exist but read zero or are missing.**
-The poller is not reaching that PSU. `drs240 --unit a ups` on the Pi shows
+The poller is not reaching that PSU. `sudo drs240 --unit <name> ups` on the Pi shows
 that supply's UPS view directly, including which alarms are active. If one
 unit is fine and another is not, the fault is that supply, its stub off the
 bus or its address — not the adapter.
 
 **Two LibreNMS devices show identical readings.**
-Their unit files carry the same `[modbus] slave_id`, so both pollers are
-reading the same supply. `drs240 units` prints the addresses side by side.
-Note that two devices showing the same *sysDescr* is normal and expected — it
-is the readings being identical that is wrong.
+They were added on the same port. `sudo drs240 units` prints the ports side by
+side. Two devices showing the same *sysDescr* is normal and expected — it is
+the readings being identical that is wrong.
 
-**A supply is missing from the device list entirely.**
-Its agent is probably not bound. Each instance needs its own `[snmp] port`;
-`install.sh` refuses two units on the same port for exactly this reason, but a
-port edited by hand afterwards is not checked. `ss -lunp | grep snmpd` shows
-which ports are actually listening.
+**A supply does not answer at all.**
+Its agent may not be bound: `sudo ss -lunp | grep snmpd` shows which ports are
+actually listening. If the port is there and it answers on the Pi but not from
+LibreNMS, the server's address is missing from that unit's `[snmp] allow`, or
+a firewall is in the way.
 
 **"Time on battery" is blank.** That is the healthy reading. It is
 `upsSecondsOnBattery`, which is 0 while the mains is up, and LibreNMS's
@@ -359,10 +358,10 @@ sudo -u librenms lnms device:discover -vv <pi-address>
 ```
 
 **A UPS device also discovered the Pi's network ports.**
-`/opt/drs240/snmpd/<unit>/snmpd.conf` restricts the community to a view covering only
-the system group, UPS-MIB and the bridge's own tree, precisely to stop that.
-Check that `-V upsonly` is still on the `rocommunity` line — in that unit's
-file, since each has its own.
+The agents restrict the community to a view covering only the system group,
+UPS-MIB and the bridge's own tree, precisely to stop that. If you have added
+an `/opt/drs240/etc/snmpd.local.conf`, check that every access line in it ends
+in `-V upsonly`.
 
 **An agent will not start under AppArmor.**
 Debian confines snmpd. Add to `/etc/apparmor.d/local/usr.sbin.snmpd` — the
@@ -370,16 +369,14 @@ globs cover every unit, so this is written once however many supplies you
 have:
 
 ```
-/opt/drs240/snmpd/**/* r,
+/run/drs240/** r,
 /opt/drs240/var/snmpd/** rw,
 /opt/drs240/bin/* ix,
-/opt/drs240/etc/drs240.conf r,
-/opt/drs240/etc/units/* r,
-/run/drs240/state-*.json r,
-/run/drs240/state.json r,
+/opt/drs240/drs240/** r,
+/opt/drs240/etc/** r,
 ```
 
-then `sudo systemctl reload apparmor`.
+then `sudo systemctl reload apparmor && sudo systemctl restart drs240d`.
 
 ## Appendix: the full UPS-MIB object list
 
@@ -393,7 +390,7 @@ values.
 | `.1.3.6.1.2.1.33.1.1.3.0` | upsIdentUPSSoftwareVersion | | PSU firmware |
 | `.1.3.6.1.2.1.33.1.1.4.0` | upsIdentAgentSoftwareVersion | | bridge version |
 | `.1.3.6.1.2.1.33.1.1.5.0` | upsIdentName | | from `[ups] name` |
-| `.1.3.6.1.2.1.33.1.1.6.0` | upsIdentAttachedDevices | | from config |
+| `.1.3.6.1.2.1.33.1.1.6.0` | upsIdentAttachedDevices | | from `[ups] attached_devices` |
 | `.1.3.6.1.2.1.33.1.2.1.0` | upsBatteryStatus | | 1 unknown, 2 normal, 3 low, 4 depleted |
 | `.1.3.6.1.2.1.33.1.2.2.0` | upsSecondsOnBattery | s | 0 while on mains |
 | `.1.3.6.1.2.1.33.1.2.3.0` | upsEstimatedMinutesRemaining | min | omitted unless `battery_capacity_ah` is set |

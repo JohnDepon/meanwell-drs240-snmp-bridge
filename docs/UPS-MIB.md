@@ -7,7 +7,7 @@ including the ones that are estimates rather than readings.
 
 `drs240 ups` prints the resulting view; `drs240 ups --walk` prints every OID.
 Everything here is per supply: each one has its own poller thread, its own
-state file and its own snmpd instance, so it gets its own complete and
+state file and its own snmpd, so it gets its own complete and
 independent copy of this MIB. Add `--unit NAME` to either command when more
 than one supply is configured.
 
@@ -94,8 +94,8 @@ minutes   = usable_Ah / load_amps × 60
 ```
 
 `battery_capacity_ah` **is not published at all unless you set it** in the
-`[ups]` section of `/opt/drs240/etc/drs240.conf` — the PSU has no idea what is bolted to
-its terminals, and a fabricated runtime is worse than none. With it unset the
+`[ups]` section of `/opt/drs240/etc/units/<name>.conf` — the PSU has no idea
+what is bolted to its terminals, and a fabricated runtime is worse than none. With it unset the
 OID is absent from the walk and LibreNMS creates no sensor.
 
 `battery_derate` (default 0.8) covers Peukert losses and the fact that you
@@ -181,7 +181,7 @@ LibreNMS `os_discovery` file shows the pattern for adding such a sensor.
 
 ## Identity
 
-Each supply's snmpd instance sets these so LibreNMS can identify the device
+Each supply's snmpd sets these so LibreNMS can identify the device
 without ambiguity:
 
 ```

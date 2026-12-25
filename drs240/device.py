@@ -157,17 +157,26 @@ class DRS240:
 
     def connect(self):
         self.master.open()
+        try:
+            self._read(R.FC_HOLDING, R.MFR_ID, 6)
+        except ModbusTimeout:
+            # Give up on a silent supply at once. Nothing else on the bus can
+            # be read while this one is waited for, and trying every register
+            # kept the working supplies off it for ten seconds at a time.
+            raise ModbusTimeout("no reply from slave 0x%02X" % self.slave_id)
+        except ModbusError:
+            pass  # it answered, if badly; the reads below put up with that
         self.read_scaling_factors()
         self.read_info()
         if not self.info_reads_ok:
-            # Both reads above fall back silently on a timeout -- sensible
-            # per-register, wrong in aggregate. Without this, a bus with
-            # nothing on it logs "connected to   (serial )" with default
+            # Both reads above fall back silently on an error -- sensible
+            # per-register, wrong in aggregate. Without this, a link that
+            # corrupts every reply logs "connected to   (serial )" with default
             # scaling factors, which reads as a working link to a supply with
             # a blank nameplate and sends you looking at the wrong layer.
             raise ModbusTimeout(
-                "no reply from slave 0x%02X: every identification register "
-                "read timed out" % self.slave_id)
+                "no usable reply from slave 0x%02X: every identification "
+                "register read failed" % self.slave_id)
         warning = self.check_factors()
         if warning:
             self.log.warning("%s", warning)

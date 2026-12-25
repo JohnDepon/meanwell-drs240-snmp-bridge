@@ -12,7 +12,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITES = ["test_modbus.py", "test_bridge.py", "test_upsmib.py",
           "test_notify.py", "test_messages.py", "test_multiunit.py",
-          "test_packaging.py"]
+          "test_service.py", "test_packaging.py"]
 
 
 def main():

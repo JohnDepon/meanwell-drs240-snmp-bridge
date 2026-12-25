@@ -354,16 +354,16 @@ strapped.** Two bits means four addresses, so four DRS-240s is the hard limit
 and there is no `0x84`. A workable convention is to leave the first unit as it
 ships and work downwards:
 
-| Supply | Strap | Slave ID | Unit file |
-|---|---|---|---|
-| first | nothing — as shipped | `0x83` | `units/a.conf` |
-| second | A0 (pin 5) to GND | `0x82` | `units/b.conf` |
-| third | A1 (pin 6) to GND | `0x81` | `units/c.conf` |
-| fourth | A0 and A1 to GND | `0x80` | `units/d.conf` |
+| Supply | Strap | Slave ID |
+|---|---|---|
+| first | nothing — as shipped | `0x83` |
+| second | A0 (pin 5) to GND | `0x82` |
+| third | A1 (pin 6) to GND | `0x81` |
+| fourth | A0 and A1 to GND | `0x80` |
 
-Put each supply's address in its own unit file as `[modbus] slave_id`, then
-confirm the bus two ways: `drs240 probe` should list one line per supply, and
-`drs240 units` prints the addresses the bridge will actually use.
+`sudo drs240 probe` should then list one line per supply, with the unit each
+address belongs to, and `sudo drs240 setup` creates the unit files for those
+that have none.
 
 ### Changing the address, step by step
 
@@ -379,13 +379,14 @@ write it and why `_WRITABLE` in `cli.py` does not list it.
 3. **Leave pins 7 and 8 alone.** Shorting that pair is *force start*. And keep
    everything off pin 1, which is the 3.3 V rail — bridging it to pin 2 is a
    dead short across the supply's own logic rail.
-4. Power up with **only this supply on the bus** and run `drs240 probe`. It
-   scans all four addresses, so it reports what the unit actually became
-   rather than what you intended.
-5. Put that value in the supply's unit file as `[modbus] slave_id`, re-run
-   `install.sh`, and restart `drs240d`.
-6. Reconnect every supply. `drs240 probe` should now list one line each, and
-   `drs240 units` should agree with it.
+4. Power up with **only this supply on the bus** and run
+   `sudo systemctl stop drs240d`, then `sudo drs240 probe`. It scans all four
+   addresses, so it reports what the unit actually became rather than what you
+   intended.
+5. Reconnect every supply. `sudo drs240 probe` should now list one line each.
+6. New supply: `sudo drs240 setup`. One that was already configured: change
+   `[modbus] slave_id` in its `/opt/drs240/etc/units/<name>.conf`, then
+   `sudo systemctl restart drs240d`.
 
 ### Making the strap
 

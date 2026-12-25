@@ -6,16 +6,19 @@ access, no writes -- so snmpd needs no special privileges and restarting it
 cannot disturb the Modbus bus.
 
 The same server drives two different object trees: the UPS-MIB view served by
-the dedicated UPS snmpd instance, and the enterprise tree. Which one is in use
+each supply's snmpd, and the enterprise tree. Which one is in use
 is decided by the ``builder`` passed to :func:`serve`.
 """
 
+import configparser
 import logging
+import logging.handlers
+import os
 import sys
 import time
 
 from . import oids, upsmib
-from .config import unit_logger
+from .config import Config, DEFAULTS, load_unit, unit_logger
 from .daemon import read_state
 
 log = logging.getLogger("drs240.passpersist")
@@ -128,18 +131,47 @@ def serve(state_file, builder, stale_after=60.0, stdin=None, stdout=None,
         _emit(stdout, None)
 
 
-def _logging():
-    logging.basicConfig(
-        level=logging.WARNING,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+def configure_logging():
+    """Send warnings to syslog, never to stderr. Call before anything can log.
+
+    net-snmp points a pass_persist helper's stderr at the same pipe as its
+    stdout, so a line logged there is read as an answer. One warning at
+    start-up arrives where snmpd expects PONG, and it drops the whole subtree
+    without saying why.
+    """
+    handler = logging.NullHandler()
+    if os.path.exists("/dev/log"):
+        try:
+            handler = logging.handlers.SysLogHandler(address="/dev/log")
+            handler.ident = "drs240: "
+        except OSError:
+            pass
+    logging.basicConfig(level=logging.WARNING, handlers=[handler],
+                        format="%(levelname)s %(name)s: %(message)s")
+
+
+def helper_config():
+    """The config for the helper snmpd just started, whatever state it is in.
+
+    snmpd renders a helper that exits as an empty subtree, so an unusable
+    config is logged and answered with defaults rather than raised. drs240d
+    checks the config before it starts snmpd, so getting here means the file
+    was broken since.
+    """
+    configure_logging()
+    try:
+        return load_unit()
+    except Exception as exc:
+        log.error("%s; serving defaults", exc)
+        parser = configparser.ConfigParser()
+        parser.read_dict(DEFAULTS)
+        return Config(parser, unit=os.environ.get("DRS240_UNIT"))
 
 
 def main_enterprise(config):
     """Serve the enterprise tree at .1.3.6.1.4.1.8072.9999.9999.240."""
-    _logging()
-    unit_log = unit_logger("passpersist", getattr(config, "unit", "default"))
+    configure_logging()
+    unit_log = unit_logger("passpersist", config.unit)
     return serve(config.state_file, oids.build, config.stale_after,
                  log=unit_log)
 
@@ -151,10 +183,10 @@ def main_ups(config, agent_version="drs240"):
     exiting. snmpd reports a pass_persist helper that died as "No Such
     Instance" on the whole subtree, which looks like a wiring or ACL problem
     and sends you hunting in the wrong place -- so the agent always comes up,
-    and complains on stderr instead.
+    and complains in the log instead.
     """
-    _logging()
-    unit_log = unit_logger("passpersist", getattr(config, "unit", "default"))
+    configure_logging()
+    unit_log = unit_logger("passpersist", config.unit)
     try:
         profile = upsmib.UpsProfile.from_config(config, agent_version)
     except Exception:
@@ -170,7 +202,3 @@ def main_ups(config, agent_version="drs240"):
 
     return serve(config.state_file, builder, config.stale_after,
                  log=unit_log)
-
-
-# Backwards compatibility with the 1.0 entry point.
-main = main_enterprise

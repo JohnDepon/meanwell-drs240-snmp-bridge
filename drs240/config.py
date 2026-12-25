@@ -1,17 +1,22 @@
 """Configuration loading.
 
 A deployment is one or more *units* -- one DRS-240 each, all on the same
-RS485 bus. The shared settings (serial port, SMTP, logging) live in
-drs240.conf; everything that differs per PSU lives in etc/units/<name>.conf,
-which is layered on top of it. With no units directory there is exactly one
-unit called "default", configured entirely from drs240.conf, which is how a
-single-PSU install behaves and is why nothing had to change for it.
+RS485 bus. There is one layout whether that is one supply or four:
+
+  drs240.conf          what the supplies share: the serial port, poll timing,
+                       mail, logging
+  units/<name>.conf    everything about one supply; the file name is its name
+
+Every setting has exactly one home. One found in the wrong file is ignored
+and reported, rather than being quietly inherited by every supply or quietly
+doing nothing. No unit files means nothing to monitor, which is an error.
 """
 
 import configparser
 import glob
 import logging
 import os
+import re
 
 # Everything this project owns lives under /opt/drs240, so the config does
 # too -- nothing of ours is written into /etc. Override with DRS240_CONFIG.
@@ -22,6 +27,20 @@ import os
 # everything shared -- the serial port, [poll], [smtp] -- silently reverts to
 # the built-in defaults. To select one unit, use DRS240_UNIT with load_unit().
 DEFAULT_CONFIG = "/opt/drs240/etc/drs240.conf"
+
+# tmpfs, created by the service: the state files and the generated snmpd
+# configuration, all of it meaningless across a reboot.
+RUN_DIR = "/run/drs240"
+
+UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+SNMP_COMMUNITY = re.compile(r"[^\s\"#]+")
+SNMP_SOURCE = re.compile(r"[A-Za-z0-9.:/-]+")
+SNMP_PORTS = range(1024, 65536)
+SLAVE_IDS = range(0x80, 0x84)
+
+
+class ConfigError(Exception):
+    """The configuration cannot be used. The message is for whoever fixes it."""
 
 
 def default_paths():
@@ -39,6 +58,7 @@ DEFAULTS = {
     "modbus": {
         "port": "/dev/ttyUSB0",
         "baudrate": "115200",
+        # The address a DRS-240 ships with.
         "slave_id": "0x83",
         "timeout": "0.5",
         "min_interval": "0.05",
@@ -47,7 +67,8 @@ DEFAULTS = {
     "poll": {
         "interval": "10",
         "settings_every": "30",
-        "state_file": "/run/drs240/state.json",
+        # Blank means RUN_DIR/state-<unit>.json.
+        "state_file": "",
         "stale_after": "60",
     },
     "ups": {
@@ -68,7 +89,7 @@ DEFAULTS = {
         "method": "sendmail",
         "from": "",
         "to": "",
-        "subject": "[{model}] {severity}: {title}",
+        "subject": "[{unit}] {severity}: {title}",
         "events": "all",
         "min_interval": "60",
         "on_battery_reminder": "900",
@@ -91,19 +112,42 @@ DEFAULTS = {
         "level": "INFO",
     },
     "snmp": {
-        # The port this unit's dedicated snmpd instance listens on. Only
-        # install.sh reads it, to generate the per-unit snmpd config; give
-        # every unit a different one.
         "port": "1161",
+        "listen": "",
+        "community": "drs240",
+        "allow": "127.0.0.1",
+        "location": "",
+        "contact": "root",
     },
 }
 
 
+def _belongs_to_unit(section, option):
+    """Settings that describe one supply, so only a unit file may set them."""
+    return (section in ("ups", "snmp")
+            or (section, option) in (("modbus", "slave_id"),
+                                     ("poll", "state_file")))
+
+
+def _belongs_to_bus(section, option):
+    """Settings there is only one of, so only drs240.conf may set them.
+
+    One serial port and one Modbus master serve every supply, and one process
+    writes one log. Anything else in drs240.conf is a default that a unit file
+    may override -- different mail recipients for one rack, say.
+    """
+    return section == "log" or (section == "modbus" and option != "slave_id")
+
+
 class Config:
-    def __init__(self, parser, path=None, unit="default"):
+    def __init__(self, parser, path=None, unit=None, unit_path=None,
+                 warnings=()):
         self._parser = parser
         self.path = path
+        # None on the shared settings alone, which describe no supply.
         self.unit = unit
+        self.unit_path = unit_path
+        self.warnings = list(warnings)
 
     # -- typed accessors --------------------------------------------------
 
@@ -153,7 +197,8 @@ class Config:
 
     @property
     def state_file(self):
-        return self.get("poll", "state_file")
+        return (self.get("poll", "state_file").strip()
+                or "%s/state-%s.json" % (RUN_DIR, self.unit))
 
     @property
     def stale_after(self):
@@ -162,6 +207,28 @@ class Config:
     @property
     def snmp_port(self):
         return self.getint("snmp", "port")
+
+    @property
+    def snmp_listen(self):
+        """net-snmp's agentaddress: every interface unless one is named."""
+        address = self.get("snmp", "listen").strip()
+        return "udp:%s%d" % (address + ":" if address else "", self.snmp_port)
+
+    @property
+    def snmp_community(self):
+        return self.get("snmp", "community").strip()
+
+    @property
+    def snmp_allow(self):
+        return self.get("snmp", "allow").replace(",", " ").split()
+
+    @property
+    def snmp_location(self):
+        return " ".join(self.get("snmp", "location").split()) or "Unknown"
+
+    @property
+    def snmp_contact(self):
+        return " ".join(self.get("snmp", "contact").split()) or "root"
 
     @property
     def log_level(self):
@@ -232,7 +299,7 @@ class Config:
 
     @property
     def notify_subject(self):
-        return self.get("notify", "subject") or "[{model}] {severity}: {title}"
+        return self.get("notify", "subject") or "[{unit}] {severity}: {title}"
 
     @property
     def notify_events(self):
@@ -319,59 +386,121 @@ class Config:
         return None
 
 
-def load(path=None, overlay=None, unit="default"):
-    """Load the shared config, optionally layered with one unit's overrides."""
+def _layer(parser, path, misplaced, belongs_in):
+    """Read one file into parser, leaving out settings that live elsewhere.
+
+    Returns a warning naming them all, if there were any.
+    """
+    layer = configparser.ConfigParser()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            layer.read_file(handle)
+        for section in layer.sections():
+            layer.items(section)
+    except configparser.InterpolationError as exc:
+        raise ConfigError("%s: %s (a literal %% is written %%%%)"
+                          % (path, " ".join(str(exc).split())))
+    except PermissionError:
+        raise ConfigError("cannot read %s: permission denied. It holds the "
+                          "SNMP community or a mail password, so it is only "
+                          "readable by root and the drs240 group -- use sudo."
+                          % path)
+    except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+        raise ConfigError("cannot read %s: %s" % (path, exc))
+    strays = []
+    for section in layer.sections():
+        for option in list(layer.options(section)):
+            if misplaced(section, option):
+                layer.remove_option(section, option)
+                strays.append("[%s] %s" % (section, option))
+    parser.read_dict({name: dict(layer.items(name, raw=True))
+                      for name in layer.sections()})
+    if not strays:
+        return []
+    return ["%s: ignoring settings that belong in %s: %s"
+            % (path, belongs_in, ", ".join(strays))]
+
+
+def load(path=None, overlay=None, unit=None):
+    """The shared settings, with one unit's file layered on top if given."""
     parser = configparser.ConfigParser()
     parser.read_dict(DEFAULTS)
+    warnings = []
 
     candidates = [path] if path else list(default_paths())
-    used = None
-    for candidate in candidates:
-        if os.path.isfile(candidate):
-            parser.read(candidate)
-            used = candidate
-            break
+    used = next((c for c in candidates if os.path.isfile(c)), None)
     if path and used is None:
         raise FileNotFoundError(path)
+    if used:
+        warnings += _layer(parser, used, _belongs_to_unit,
+                           os.path.join(units_dir(used), "<name>.conf"))
     if overlay:
-        # Later files win in configparser, so the unit file overrides the
-        # shared one key by key -- no need to repeat the port or the SMTP
-        # block in every unit.
-        parser.read(overlay)
-    return Config(parser, used, unit)
+        warnings += _layer(parser, overlay, _belongs_to_bus,
+                           used or DEFAULT_CONFIG)
+    return Config(parser, used, unit, overlay, warnings)
 
 
-def units_dir(base_path):
-    return os.path.join(os.path.dirname(os.path.abspath(base_path)), "units")
+def units_dir(base_path=None):
+    return os.path.join(
+        os.path.dirname(os.path.abspath(base_path or DEFAULT_CONFIG)), "units")
+
+
+def no_units_message(base_path=None):
+    directory = units_dir(base_path)
+    return ("no unit config files in %s, so there is no UPS to monitor. Run "
+            "`sudo drs240 setup` to detect the connected supplies and create "
+            "them, or copy %s to %s and edit it."
+            % (directory,
+               os.path.join(os.path.dirname(directory), "unit.conf.dist"),
+               os.path.join(directory, "ups1.conf")))
+
+
+def _validate(cfg):
+    """Refuse what would otherwise fail later, further away and less clearly."""
+    def bad(what):
+        raise ConfigError("%s: %s" % (cfg.unit_path, what))
+
+    if not UNIT_NAME.fullmatch(cfg.unit):
+        bad("the file name is the unit's name, and may only contain letters, "
+            "digits, - and _")
+    for section, option, allowed, hint in (
+            ("modbus", "slave_id", SLAVE_IDS, "0x80 to 0x83"),
+            ("snmp", "port", SNMP_PORTS, "1024 to 65535")):
+        try:
+            value = cfg.getint(section, option)
+        except ValueError:
+            value = None
+        if value not in allowed:
+            bad("[%s] %s = %s must be %s"
+                % (section, option, cfg.get(section, option), hint))
+    if not SNMP_COMMUNITY.fullmatch(cfg.snmp_community):
+        bad("[snmp] community must be set, without spaces, quotes or #")
+    if not cfg.snmp_allow or not all(SNMP_SOURCE.fullmatch(source)
+                                     for source in cfg.snmp_allow):
+        bad("[snmp] allow must list the addresses that may query this UPS")
 
 
 def load_units(path=None):
-    """Every configured unit, as a list of Config, sorted by unit name.
-
-    One Config per etc/units/*.conf, each layered over drs240.conf. No units
-    directory (or an empty one) gives a single unit named "default", so a
-    single-PSU install needs no units file at all.
-    """
+    """Every configured unit, sorted by name. Empty if there are none."""
     base = load(path)
-    if base.path is None:
-        return [base]
-
-    found = sorted(glob.glob(os.path.join(units_dir(base.path), "*.conf")))
-    if not found:
-        return [base]
-
     units = []
-    for overlay in found:
+    for overlay in sorted(glob.glob(os.path.join(
+            glob.escape(units_dir(base.path)), "*.conf"))):
         name = os.path.basename(overlay)[:-len(".conf")]
         cfg = load(base.path, overlay=overlay, unit=name)
-        # Two units writing one state file would each overwrite the other, so
-        # derive a distinct default. Only the inherited value is replaced; a
-        # state_file set in the unit file itself is honoured.
-        probe = configparser.ConfigParser()
-        probe.read(overlay)
-        if not probe.has_option("poll", "state_file"):
-            cfg._parser.set("poll", "state_file",
-                            "/run/drs240/state-%s.json" % name)
+        _validate(cfg)
+        # Two supplies on one address answer over each other, and two agents
+        # on one port leave the second silently unbound. Neither failure says
+        # what it is, so catch the cause here instead.
+        for other in units:
+            for what, mine, theirs in (
+                    ("[modbus] slave_id = 0x%02X", cfg.slave_id,
+                     other.slave_id),
+                    ("[snmp] port = %d", cfg.snmp_port, other.snmp_port)):
+                if mine == theirs:
+                    raise ConfigError(
+                        "%s and %s both set %s; each UPS needs its own"
+                        % (other.unit_path, overlay, what % mine))
         units.append(cfg)
     return units
 
@@ -380,30 +509,31 @@ def load_unit(name=None):
     """One unit's layered config, chosen by name or by $DRS240_UNIT.
 
     What every per-supply process wants: the shared file with that unit's
-    overrides applied, exactly as the poller sees it. With no name and no
-    environment variable it returns the first configured unit, which on a
-    single-supply install is the only one and is called "default".
+    settings applied, exactly as the poller sees it. The name can be left out
+    only when there is a single unit, so nothing ever guesses which supply was
+    meant.
     """
     wanted = name or os.environ.get("DRS240_UNIT") or ""
     units = load_units()
-    if not wanted:
+    if not units:
+        raise ConfigError(no_units_message())
+    if not wanted and len(units) == 1:
         return units[0]
     for cfg in units:
         if cfg.unit == wanted:
             return cfg
-    raise KeyError("no unit named %r; configured: %s"
-                   % (wanted, ", ".join(c.unit for c in units)))
+    raise ConfigError("%s; configured: %s"
+                      % ("no unit named %r" % wanted if wanted
+                         else "which unit? Set DRS240_UNIT",
+                         ", ".join(c.unit for c in units)))
 
 
-def unit_logger(component, unit="default"):
+def unit_logger(component, unit=None):
     """A logger whose name carries the unit, so every line names the PSU.
 
     Nothing that polls a supply should have to remember to put the unit in
-    the message: the logger name does it, and the daemon's format string
-    already prints the name. With a single unit the names come out exactly as
-    they always did -- "drs240.device", not "drs240.device.default".
+    the message: the logger name does it, and the log format already prints
+    the name.
     """
-    name = "drs240." + component
-    if unit and unit != "default":
-        name += "." + unit
-    return logging.getLogger(name)
+    return logging.getLogger("drs240.%s%s" % (component,
+                                              "." + unit if unit else ""))

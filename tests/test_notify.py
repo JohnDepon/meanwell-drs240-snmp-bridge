@@ -171,7 +171,7 @@ check("From", msg["From"], "drs240@example.org")
 check("To carries both recipients",
       msg["To"], "ops@example.org, oncall@example.org")
 check("Subject uses the template",
-      msg["Subject"], "[DRS-240-24] CRITICAL: Running on battery")
+      msg["Subject"], "[ups1] CRITICAL: Running on battery")
 check("event header", msg["X-DRS240-Event"], "onbattery")
 check("critical mail is flagged high priority", msg["X-Priority"], "1")
 check("marked auto-generated", msg["Auto-Submitted"], "auto-generated")
@@ -312,7 +312,7 @@ if received:
     parsed = email.message_from_bytes(
         data if isinstance(data, bytes) else data.encode())
     check("subject arrived intact", parsed["Subject"],
-          "[DRS-240-24] CRITICAL: Running on battery")
+          "[ups1] CRITICAL: Running on battery")
 
 section("SMTP failure is reported, not swallowed")
 bad = make_config(notify={"enabled": "yes", "method": "smtp",

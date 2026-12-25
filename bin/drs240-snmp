@@ -10,8 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
-from drs240 import config as config_module  # noqa: E402
 from drs240 import passpersist  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(passpersist.main_enterprise(config_module.load_unit()))
+    sys.exit(passpersist.main_enterprise(passpersist.helper_config()))

@@ -124,6 +124,7 @@ parser = cli.build_parser()
 
 def run(argv, config=cfg2):
     args = parser.parse_args(argv)
+    args.units = [config]
     saved_stdout = sys.stdout
     sys.stdout = io.StringIO()
     try:
@@ -183,6 +184,8 @@ section("a silent bus is reported as silent, not as a blank nameplate")
 sim.reset()
 quiet = daemon.Poller(make_config())
 sim.SLAVES.clear()                        # nobody on the wire
+asked, real_read = [], quiet.device._read
+quiet.device._read = lambda *a: asked.append(a) or real_read(*a)
 try:
     quiet.device.connect()
     raised = None
@@ -191,6 +194,7 @@ except Exception as exc:                  # noqa: BLE001 - want the type below
 check("connect() raises", raised is not None, True)
 check("  as a modbus timeout", isinstance(raised, ModbusTimeout), True)
 check("  naming the slave", "0x83" in str(raised), True)
+check("  after one read: the other supplies need the bus", len(asked), 1)
 check("  no identification reads answered", quiet.device.info_reads_ok, 0)
 
 state = quiet.poll_once()                 # still silent

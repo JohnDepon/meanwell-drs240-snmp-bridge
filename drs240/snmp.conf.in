@@ -1,0 +1,16 @@
+# GENERATED every time drs240d starts. Edits here are lost.
+#
+# Library settings for unit @UNIT@'s snmpd. They have to be in snmp.conf: the
+# net-snmp library reads these tokens from here and rejects them as unknown in
+# snmpd.conf.
+
+# Load no MIBs. The agent works entirely in numeric OIDs, and Debian ships
+# snmpd without the IETF MIBs for licensing reasons, so loading the defaults
+# produces several hundred "Cannot find module (SNMPv2-MIB)" and "Cannot adopt
+# OID" lines at every start. Debian's own /etc/snmp/snmp.conf says the same.
+mibs :
+
+# snmpd rewrites this directory at start-up and shutdown. The default,
+# /var/lib/snmp, belongs to the host's own snmpd and is not writable by the
+# drs240 user.
+persistentDir @VAR_DIR@

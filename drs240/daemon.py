@@ -1,9 +1,9 @@
-"""The polling daemon.
+"""The daemon behind drs240d.service: every poller and every SNMP agent.
 
-Talks Modbus to the PSU on its own schedule and drops the result in a JSON
-state file. Nothing else in this package touches the serial port, which means
-snmpd never needs access to /dev/ttyUSB0 and an snmpd restart cannot disturb
-the bus.
+Talks Modbus to each PSU on its own schedule and drops the result in a JSON
+state file per unit. The SNMP agents (agent.py) are child processes that only
+read those files, so they never need the serial port and one that crashes and
+is restarted cannot disturb the bus.
 """
 
 import errno
@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import stat
 import tempfile
 import threading
@@ -19,8 +20,8 @@ import time
 from .config import unit_logger
 from .device import DRS240
 from .modbus import ModbusError, RtuMaster
+from . import agent, notify, upsmib
 from . import events as ev
-from . import notify, upsmib
 
 log = logging.getLogger("drs240.daemon")
 
@@ -45,7 +46,7 @@ def write_state_atomic(path, state):
             json.dump(state, handle, separators=(",", ":"), sort_keys=True)
             handle.flush()
             os.fsync(handle.fileno())
-        # snmpd runs as a different user and only ever reads this file.
+        # Readable by anyone: `drs240 ups` and the extend script use it too.
         os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
         os.replace(tmp, path)
     except BaseException:
@@ -139,12 +140,11 @@ class UpsTracker:
 class Poller:
     def __init__(self, config, notifier=None, master=None):
         self.config = config
-        self.unit = getattr(config, "unit", "default")
+        self.unit = config.unit
         # Every log line a unit produces says which PSU it is about, and it
         # does so through the logger name rather than the message, so no call
         # site can forget. Each layer keeps its own component name: a line
-        # from "drs240.device.b" says both which supply and which layer.
-        # With one unit the names lose the suffix and read as they always did.
+        # from "drs240.device.ups2" says both which supply and which layer.
         self.log = unit_logger("daemon", self.unit)
         self.ups = UpsTracker(log=unit_logger("ups", self.unit))
         self.detector = ev.EventDetector(
@@ -406,8 +406,25 @@ def _guard(poller):
         poller.log.exception("polling stopped")
 
 
-def main_units(configs):
-    """Poll every configured unit from this one process.
+def _tell_systemd_ready():
+    """Type=notify: `systemctl start` waits for this.
+
+    Without it a start that is refused for want of a usable config would still
+    look successful from the command line.
+    """
+    # Taken out of the environment because snmpd would inherit it, and
+    # Debian's build reports itself ready too.
+    address = os.environ.pop("NOTIFY_SOCKET", None)
+    if not address:
+        return
+    if address.startswith("@"):  # abstract namespace
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(b"READY=1", address)
+
+
+def main(configs):
+    """Poll every configured unit and serve each one over SNMP.
 
     One thread and one notifier per PSU, one RtuMaster for the bus. The bus is
     the reason this is a single process: Modbus RTU has exactly one master,
@@ -415,11 +432,6 @@ def main_units(configs):
     interleave frames with nothing to arbitrate the 50 ms spacing.
     """
     first = configs[0]
-    logging.basicConfig(
-        level=getattr(logging, first.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-
     master = RtuMaster(
         port=first.port,
         baudrate=first.baudrate,
@@ -429,6 +441,7 @@ def main_units(configs):
         log=logging.getLogger("drs240.modbus"),
     )
 
+    agents = [agent.Agent(config) for config in configs]
     pollers, notifiers, warned = [], [], set()
     for config in configs:
         warning = config.warn_about_permissions()
@@ -446,8 +459,8 @@ def main_units(configs):
         notifiers.append(notifier)
 
     def stop_all(*_args):
-        for poller in pollers:
-            poller.stop()
+        for each in pollers + agents:
+            each.stop()
 
     signal.signal(signal.SIGTERM, stop_all)
     signal.signal(signal.SIGINT, stop_all)
@@ -455,7 +468,11 @@ def main_units(configs):
     threads = [threading.Thread(target=_guard, args=(poller,),
                                 name="drs240-%s" % poller.unit)
                for poller in pollers]
-    for thread in threads:
+    # The config has been accepted, which is all a start can promise: a supply
+    # that does not answer is reported, not fatal. Before the agents, so none
+    # of them inherits the socket.
+    _tell_systemd_ready()
+    for thread in threads + agents:
         thread.start()
     try:
         # join() with a timeout, in a loop: a bare join() would be the only
@@ -467,9 +484,8 @@ def main_units(configs):
         for notifier in notifiers:
             # Give the queue a chance to drain so the shutdown mail gets out.
             notifier.stop()
+        for each in agents:
+            each.stop()
+            each.join(10)
         master.close()
     return 0
-
-
-def main(config):
-    return main_units([config])

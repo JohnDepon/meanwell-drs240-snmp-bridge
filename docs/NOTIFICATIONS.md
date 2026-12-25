@@ -31,9 +31,9 @@ the more recent of the two.
 
 ## Quick start
 
-Edit `/opt/drs240/etc/drs240.conf`. Mail settings belong in the shared file:
-every supply on the bus uses the same server and the same recipients, and
-each one gets its own event detection on top.
+Edit `/opt/drs240/etc/drs240.conf`. Mail settings are shared: every UPS uses
+the same server and the same recipients unless its own file says otherwise,
+and each one gets its own event detection.
 
 ```ini
 [notify]
@@ -41,37 +41,36 @@ enabled = yes
 method = sendmail
 from = drs240@example.org
 to = ops@example.org
-subject = [{unit}] {severity}: {title}
 ```
 
 Then check it before trusting it:
 
 ```bash
-drs240 notify              # what is configured, and whether it will work
-drs240 notify --preview    # print the message it would send
-drs240 notify --test       # actually send one
+sudo drs240 notify              # what is configured, and whether it will work
+sudo drs240 notify --preview    # print the message it would send
+sudo drs240 notify --test       # actually send one
 sudo systemctl restart drs240d
 ```
 
-With more than one supply configured these take `--unit NAME`, because the
+With more than one UPS configured these take `--unit NAME`, because the
 preview and the test message are rendered from that supply's live readings:
 
 ```bash
-drs240 --unit b notify --preview
+sudo drs240 --unit backup-ups notify --preview
 ```
 
 ### Several supplies
 
-`{unit}` in the subject is the thing to get right. Two DRS-240s are the same
-model running the same firmware, so without it their mail is identical apart
-from the serial number — and the one time you will be reading these in a hurry
-is the one time that matters. The example unit files ship with it set.
+`{unit}` in the subject is the thing to keep if you change it. Two DRS-240s
+are the same model running the same firmware, so without it their mail is
+identical apart from the serial number — and the one time you will be reading
+these in a hurry is the one time that matters.
 
 Everything else is per supply automatically: each has its own event detector,
 its own `min_interval` dedup window and its own `on_battery_reminder` timer,
 so an outage on one never suppresses or delays the other's mail. Any `[notify]`
-key can also be overridden in a single unit's file — different recipients for
-different racks, or `enabled = no` to silence one supply while keeping its
+key can also be repeated in `/opt/drs240/etc/units/<name>.conf` to change it
+for that UPS — different recipients for different racks, or `enabled = no` to silence one supply while keeping its
 SNMP sensors.
 
 `drs240 notify` tells you up front if the setup is broken — a missing MTA, an
@@ -141,10 +140,9 @@ sudo chmod 0600 /opt/drs240/etc/smtp.pass
 sudo chown drs240 /opt/drs240/etc/smtp.pass
 ```
 
-**Use `password_file`, not `password`.** `/opt/drs240/etc/drs240.conf` is world-readable
-because the SNMP agent reads it as an unprivileged user. The daemon logs a
-warning at start-up if it finds a password sitting in the open there, and
-`drs240 notify` repeats it.
+**Use `password_file`, not `password`.** `/opt/drs240/etc/drs240.conf` is
+normally world-readable. The daemon logs a warning at start-up if it finds a
+password sitting in the open there, and `drs240 notify` repeats it.
 
 `security` is `starttls` (port 587), `ssl` (465) or `none` (25). Leave `port`
 blank to get the default for the chosen security.
@@ -226,12 +224,12 @@ faults, and collapsing them would hide the difference.
 while an outage continues, with how long it has been running. Set it to `0`
 to get only the transitions.
 
-### Automatic upgrades do not restart the daemons, and do not mail
+### Automatic upgrades do not restart the service, and do not mail
 
 `needrestart`, which Ubuntu installs and wires into apt by default, restarts
-every service holding an upgraded library open. Both of ours qualify: they map
+every service holding an upgraded library open. `drs240d` qualifies: it maps
 `libc` like everything else and `libexpat` through CPython. So a routine glibc
-security update bounces them — and unattended-upgrades often splits its work
+security update restarts it — and unattended-upgrades often splits its work
 across more than one dpkg transaction, with needrestart running after each, so
 one upgrade window can do it twice:
 
@@ -242,49 +240,44 @@ one upgrade window can do it twice:
 06:38:01  Stopping drs240d.service ...        <- needrestart, pass 2
 ```
 
-The uptime this used to break is now handled at the source. net-snmp reports
-`sysUpTime.0` as time since **the agent** started, so an agent that serves only
-that looks to LibreNMS like the UPS rebooting on every restart. The agent's
-view therefore also exposes `hrSystemUptime`, which net-snmp reads from
-`/proc/uptime` — the machine's uptime, unaffected by agent restarts, and the
-object LibreNMS prefers. Measured on a host up 36.38 h with an agent three
-seconds old:
+What makes that worth preventing is the baseline described above: a restart
+that lands inside a mains failure produces no `onbattery` mail at all. So
+`install.sh` drops an override into `/etc/needrestart/conf.d/`:
+
+```perl
+$nrconf{override_rc}{qr(^drs240d\.service$)} = 0;
+```
+
+That covers this service and nothing else; your host's own `snmpd` on port 161
+is still restarted as usual.
+
+**The trade is real.** `drs240d` keeps the superseded library mapped until
+something restarts it, and so do the snmpd processes it runs, which listen on
+the network. They answer only the addresses in each unit's `[snmp] allow`, and
+a kernel update will have you rebooting periodically anyway, which picks up
+everything pending. If you would rather take the restarts, delete the file. To
+get library fixes without a full reboot, do it when it suits you:
+
+```bash
+sudo systemctl restart drs240d
+```
+
+The uptime LibreNMS shows does not depend on any of this. net-snmp reports
+`sysUpTime.0` as time since **the agent** started, so an agent serving only
+that looks like a UPS rebooting on every restart. These also expose
+`hrSystemUptime`, which net-snmp reads from `/proc/uptime` — the machine's
+uptime, and the object LibreNMS prefers. Measured on a host up 36.38 h with an
+agent three seconds old:
 
 ```
 sysUpTime.0       0:0:00:03     <- the agent
 hrSystemUptime.0  1:12:23:04    <- the machine
 ```
 
-That is the uptime of the Pi, not of the supply: the DRS-240 has no elapsed-time
-register anywhere in its map, so there is nothing truer to report.
+That is the uptime of the Pi, not of the supply: the DRS-240 has no
+elapsed-time register anywhere in its map, so there is nothing truer to report.
 
-On top of that, `install.sh` drops an override into `/etc/needrestart/conf.d/`
-so the restart does not happen at all. With the uptime fixed this is a
-convenience rather than a correctness fix — it avoids the polling gap, the two
-mails, and the seconds when the agent answers nothing:
-
-```perl
-$nrconf{override_rc}{qr(^drs240)} = 0;
-```
-
-That covers `drs240d.service` and every `drs240-snmpd-ups@<unit>.service`
-instance, and nothing else — the anchor leaves your host's own `snmpd` on port
-161 alone. Note that this means *that* agent still restarts, so if you monitor
-the host itself in LibreNMS you may still see a reboot alert for the Linux
-device; add your own override for `^snmpd` if you want it quiet too.
-
-**The trade is real.** Both daemons keep the superseded library mapped until
-something actually restarts them. The exposure is small — neither parses
-anything untrusted from the network — and a kernel update will have you
-rebooting periodically anyway, which picks up everything pending. If you would
-rather take the restarts, delete the file. To get library fixes without a full
-reboot, do it when it suits you:
-
-```bash
-systemctl restart drs240d 'drs240-snmpd-ups@*'
-```
-
-As a second line of defence, in case something else restarts the poller
+As a second line of defence, in case something else restarts the service
 mid-upgrade, `startup` and `shutdown` are also not mailed while an upgrade is
 actually running — detected from the cgroup of `apt-daily-upgrade.service`,
 which exists only while that unit runs and is readable unprivileged, unlike
@@ -335,7 +328,7 @@ The event name is argument 1, and the details arrive in the environment:
 
 | Variable | |
 |---|---|
-| `DRS240_UNIT` | which supply, e.g. `b`; `default` with only one |
+| `DRS240_UNIT` | which UPS, e.g. `backup-ups` |
 | `DRS240_EVENT` | event name, e.g. `onbattery` |
 | `DRS240_TITLE` | human-readable title |
 | `DRS240_SEVERITY` | `info`, `warning` or `critical` |
@@ -364,7 +357,7 @@ act on something you do not want an email about.
 ## What a message looks like
 
 ```
-Subject: [b] CRITICAL: Running on battery
+Subject: [backup-ups] CRITICAL: Running on battery
 
 Running on battery
 ==================
@@ -373,8 +366,8 @@ Time:              Sun, 20 Sep 2026 00:42:50 +0300
 Event:             onbattery
 Severity:          CRITICAL
 Device:            MEANWELL DRS-240-24
-Serial:            260204200144
-Unit:              b
+Serial:            250100000001
+Unit:              backup-ups
 Monitored by:      modbus
 
 AC input:          0.0 V
@@ -396,10 +389,6 @@ Critical events carry `X-Priority: 1`, and every message is marked
 `Auto-Submitted: auto-generated` so it will not trigger vacation responders.
 `X-DRS240-Event` carries the event name for filtering.
 
-The `Unit:` line appears only when the unit is named — a single-supply install
-has nothing useful to put there, so the message reads exactly as it always
-did.
-
 The parenthetical on the battery line is the charger's own decoded stage —
 `constant current`, `constant voltage`, `float`, `fully charged`,
 `discharging` or `idle` — not a guess from the sign of the current. In float
@@ -407,9 +396,8 @@ the unit pushes a small maintenance current into an already-full battery, and
 labelling that "charging" is wrong. The sign on the current carries direction:
 `+` into the battery, `-` out of it.
 
-`Runtime left` only appears when `battery_capacity_ah` is set in that supply's
-`[ups]` section — in its own unit file when you have several, since two
-supplies rarely carry the same battery bank. See [`UPS-MIB.md`](UPS-MIB.md)
+`Runtime left` only appears when `[ups] battery_capacity_ah` is set in that
+UPS's own file. See [`UPS-MIB.md`](UPS-MIB.md)
 for how it and `Charge` are estimated, and how far to trust them.
 
 ## Tuning how fast events are noticed
