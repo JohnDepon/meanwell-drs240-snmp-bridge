@@ -467,4 +467,69 @@ svc.stop(timeout=10)
 check("loop stopped cleanly", thread.is_alive(), False)
 
 server.close()
+
+
+# --------------------------------------------------------------------------
+section("a restart during an unattended upgrade is not mailed")
+
+# needrestart bounces this daemon whenever libc or any other mapped library is
+# patched, which on a stock Ubuntu box is monthly. Mailing a shutdown and a
+# startup every time teaches the reader that drs240 mail is noise, which is
+# the one thing a UPS notifier must never do.
+
+import shutil                                                    # noqa: E402
+import tempfile                                                  # noqa: E402
+
+slice_dir = tempfile.mkdtemp(prefix="drs240-cgroup-")
+check("quiet while no upgrade unit is running",
+      notify.upgrade_in_progress(slice_dir), None)
+
+os.mkdir(os.path.join(slice_dir, "apt-daily-upgrade.service"))
+check("detected once the upgrade unit has a cgroup",
+      notify.upgrade_in_progress(slice_dir), "apt-daily-upgrade.service")
+
+os.rmdir(os.path.join(slice_dir, "apt-daily-upgrade.service"))
+check("and clear again once it finishes",
+      notify.upgrade_in_progress(slice_dir), None)
+
+# apt-daily only downloads, so it never restarts anything: treating it as an
+# upgrade would widen the quiet window for nothing.
+os.mkdir(os.path.join(slice_dir, "apt-daily.service"))
+check("a metadata refresh is not an upgrade",
+      notify.upgrade_in_progress(slice_dir), None)
+shutil.rmtree(slice_dir)
+
+# Now the filter itself, with the real submit path.
+sent = []
+cfg = make_config(notify={"enabled": "yes", "method": "none"})
+svc = notify.NotificationService(cfg)
+svc.enabled = True
+svc.setup_error = None
+svc.transport = None
+svc._queue.put_nowait = lambda e: sent.append(e.name)
+
+det = events.EventDetector(on_battery_reminder=0)
+state = poll(daemon.Poller(make_config()))
+
+real = notify.upgrade_in_progress
+notify.upgrade_in_progress = lambda *a: "apt-daily-upgrade.service"
+try:
+    svc.submit(det.startup_event(state))
+    svc.submit(det.shutdown_event(state))
+    check("startup and shutdown held back during an upgrade", sent, [])
+    check("  and counted as suppressed", svc.suppressed, 2)
+
+    # The whole point: only the restart pair goes quiet. A real fault during
+    # the upgrade window still has to reach someone.
+    svc.submit(det._make(events.COMM_LOST, state))
+    check("a critical event in the same window is still mailed",
+          sent, ["commfail"])
+finally:
+    notify.upgrade_in_progress = real
+
+sent.clear()
+svc.submit(det.startup_event(state))
+check("and a restart outside an upgrade is mailed as before",
+      sent, ["startup"])
+
 sys.exit(finish("NOTIFY"))

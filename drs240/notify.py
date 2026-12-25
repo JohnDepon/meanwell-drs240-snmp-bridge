@@ -32,6 +32,44 @@ log = logging.getLogger("drs240.notify")
 
 MAX_QUEUE = 200
 
+# Units that run package upgrades unattended. needrestart is wired into apt as
+# a DPkg::Post-Invoke hook, so when it restarts this daemon after a library
+# update, the upgrade run that triggered it is still going: one of these units
+# is active, and will be for the startup mail of the replacement process too.
+#
+# A unit's cgroup directory exists only while that unit is running, and
+# /sys/fs/cgroup is world-readable, so this works from an unprivileged daemon.
+# The dpkg lock would be the obvious thing to test instead, but it is
+# root-owned and we deliberately do not run as root.
+#
+# apt-daily.service is left out on purpose: it only refreshes metadata and
+# downloads, never installs, so it cannot be what restarted us. Keeping the
+# window as narrow as possible matters -- every second in it is a second a
+# genuine restart would go unmailed.
+UPGRADE_UNITS = (
+    "apt-daily-upgrade.service",
+    "unattended-upgrades.service",
+    "packagekit.service",
+)
+CGROUP_SYSTEM_SLICE = "/sys/fs/cgroup/system.slice"
+
+# Only these two are mailed on a restart, and only these two are worth
+# suppressing. Nothing about the supply itself is ever withheld.
+RESTART_EVENTS = frozenset(("startup", "shutdown"))
+
+
+def upgrade_in_progress(slice_dir=CGROUP_SYSTEM_SLICE):
+    """Name of the upgrade unit currently running, or None.
+
+    Used to tell "the machine patched itself and systemd bounced me" apart
+    from "something went wrong". Both look identical from inside the process:
+    a clean SIGTERM, then a clean start.
+    """
+    for unit in UPGRADE_UNITS:
+        if os.path.isdir(os.path.join(slice_dir, unit)):
+            return unit
+    return None
+
 
 # --------------------------------------------------------------------------
 # Rendering
@@ -401,6 +439,15 @@ class NotificationService:
         if not self.wants(event):
             self.log.debug("event %s is not in the notify filter", event.name)
             return
+        if event.name in RESTART_EVENTS:
+            upgrading = upgrade_in_progress()
+            if upgrading:
+                self.suppressed += 1
+                self.log.info(
+                    "not mailing %s: %s is running, so this restart is the "
+                    "package manager replacing a library, not a fault",
+                    event.name, upgrading)
+                return
         if self.setup_error:
             self.log.error("not sending %s: %s", event.name, self.setup_error)
             return
