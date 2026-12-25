@@ -242,12 +242,26 @@ one upgrade window can do it twice:
 06:38:01  Stopping drs240d.service ...        <- needrestart, pass 2
 ```
 
-The mail is the smaller half of the problem. net-snmp reports `sysUpTime.0` as
-the time since **the agent** started, not since the machine booted, so every
-restart of `drs240-snmpd-ups@<unit>` looks to LibreNMS exactly like the UPS
-rebooting. You get the alert whatever the mailer does.
+The uptime this used to break is now handled at the source. net-snmp reports
+`sysUpTime.0` as time since **the agent** started, so an agent that serves only
+that looks to LibreNMS like the UPS rebooting on every restart. The agent's
+view therefore also exposes `hrSystemUptime`, which net-snmp reads from
+`/proc/uptime` — the machine's uptime, unaffected by agent restarts, and the
+object LibreNMS prefers. Measured on a host up 36.38 h with an agent three
+seconds old:
 
-`install.sh` therefore drops an override into `/etc/needrestart/conf.d/`:
+```
+sysUpTime.0       0:0:00:03     <- the agent
+hrSystemUptime.0  1:12:23:04    <- the machine
+```
+
+That is the uptime of the Pi, not of the supply: the DRS-240 has no elapsed-time
+register anywhere in its map, so there is nothing truer to report.
+
+On top of that, `install.sh` drops an override into `/etc/needrestart/conf.d/`
+so the restart does not happen at all. With the uptime fixed this is a
+convenience rather than a correctness fix — it avoids the polling gap, the two
+mails, and the seconds when the agent answers nothing:
 
 ```perl
 $nrconf{override_rc}{qr(^drs240)} = 0;

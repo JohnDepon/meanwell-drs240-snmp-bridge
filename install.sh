@@ -171,6 +171,18 @@ for line in "${unit_lines[@]}"; do
     chmod 0644 "$d/snmpd.conf.dist"
     if [[ -f "$d/snmpd.conf" ]]; then
         echo "  $name: $d/snmpd.conf exists; leaving it alone."
+        # Your config is yours, but a config predating the hrSystemUptime view
+        # reports the AGENT's uptime to LibreNMS, which then calls every agent
+        # restart a reboot. Silently leaving that in place would look like the
+        # upgrade had worked.
+        if ! grep -q '1\.3\.6\.1\.2\.1\.25\.1\.1' "$d/snmpd.conf"; then
+            warn "  $name: that file predates the hrSystemUptime fix."
+            warn "  LibreNMS will report the agent's uptime, not the host's,"
+            warn "  and call every agent restart a reboot. Add this line to"
+            warn "  the view block in $d/snmpd.conf and restart the instance:"
+            warn "      view   upsonly  included  .1.3.6.1.2.1.25.1.1"
+            warn "  Compare with $d/snmpd.conf.dist for the full rationale."
+        fi
     else
         cp "$d/snmpd.conf.dist" "$d/snmpd.conf"
         echo "  $name: wrote $d/snmpd.conf, listening on port $port."

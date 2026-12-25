@@ -197,11 +197,12 @@ machine down cleanly when the battery is depleted, and uses `$DRS240_UNIT` so
 only the supply actually feeding the Pi can trigger it.
 
 `install.sh` also stops `needrestart` from restarting either daemon after a
-library upgrade. On a stock Ubuntu box that would otherwise happen monthly,
-and it is not just the two mails: net-snmp reports `sysUpTime.0` as time since
-*the agent* started, so a restarted SNMP agent looks to LibreNMS exactly like
-the UPS rebooting. The cost is that library fixes wait for a reboot, or for a
-`systemctl restart` you run yourself. Details and how to opt out:
+library upgrade, which on a stock Ubuntu box would otherwise happen monthly.
+This is a convenience, not a correctness fix — the uptime LibreNMS reports
+survives a restart regardless, because the agent serves `hrSystemUptime` (the
+machine's uptime) rather than only `sysUpTime` (the agent's). The cost is that
+library fixes wait for a reboot or a restart you run yourself, so deleting the
+file is a reasonable choice. Details:
 [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
 
 Full details, SMTP recipes and the event list: [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).

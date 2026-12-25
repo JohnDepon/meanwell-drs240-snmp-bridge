@@ -49,13 +49,43 @@ sysServices 1
 # network ports a second time, on the UPS device. A UPS has none of that.
 #
 #   .1.3.6.1.2.1.1        system group (sysDescr, sysObjectID, sysUpTime, ...)
-#   .1.3.6.1.6.3.10.2.1   snmpEngine, so LibreNMS gets a real uptime
+#   .1.3.6.1.2.1.25.1.1   hrSystemUptime -- see below, this one matters
+#   .1.3.6.1.6.3.10.2.1   snmpEngine
 #   .1.3.6.1.2.1.33       UPS-MIB
 #   .1.3.6.1.4.1.8072...  the bridge's own tree
 view   upsonly  included  .1.3.6.1.2.1.1
+view   upsonly  included  .1.3.6.1.2.1.25.1.1
 view   upsonly  included  .1.3.6.1.6.3.10.2.1
 view   upsonly  included  .1.3.6.1.2.1.33
 view   upsonly  included  .1.3.6.1.4.1.8072.9999.9999.240
+
+# Why hrSystemUptime is in that list, when nothing else from HOST-RESOURCES is:
+#
+# sysUpTime.0 is not the machine's uptime. net-snmp defines it as time since
+# *the agent* started, so restarting this instance -- which needrestart will
+# do after any libc update -- makes LibreNMS report the UPS as having just
+# rebooted. snmpEngineTime has exactly the same problem; it is agent-relative
+# too, so it is no help here despite what this comment used to claim.
+#
+# hrSystemUptime.0 is read from /proc/uptime by net-snmp's host-resources
+# module, which is built in and needs no configuration -- the only reason this
+# agent was not already serving it is that the view above did not let it
+# through. LibreNMS prefers it over sysUpTime for precisely this reason, so
+# exposing the single scalar is the whole fix. Measured on a host up 36.3 h
+# whose agent had been restarted 3.8 h earlier:
+#
+#   sysUpTime.0       0:3:46:41    <- the restart
+#   hrSystemUptime.0  1:12:20:15   <- the machine
+#
+# Note this is the uptime of the Pi, not of the power supply. That is the best
+# available: the DRS-240's register map has no elapsed-time counter anywhere
+# in it -- TIME_BUFFERING, UPS_DELAY_TIME and UPS_SHUTDOWN_TIME are all
+# settings, not counters -- so the supply cannot tell us how long it has been
+# running. If a future model exposes one, it belongs here instead.
+#
+# Only .25.1.1 is included, not the whole .25.1 hrSystem group, which would
+# also publish the Pi's logged-in user and process counts on a device that is
+# meant to look like a power supply.
 
 ###############################################################################
 # Access control
