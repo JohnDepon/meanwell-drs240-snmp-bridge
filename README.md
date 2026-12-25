@@ -196,20 +196,13 @@ event — [`examples/drs240-event.sh`](examples/drs240-event.sh) shuts the
 machine down cleanly when the battery is depleted, and uses `$DRS240_UNIT` so
 only the supply actually feeding the Pi can trigger it.
 
-One thing is filtered without being asked. `needrestart` restarts this daemon
-whenever libc or another library it has mapped gets patched, so on a stock
-Ubuntu box with unattended-upgrades you would get a shutdown and a startup mail
-roughly monthly — sometimes two of each, when the upgrade runs in more than one
-dpkg transaction. Those two events are therefore not mailed while an upgrade is
-in progress, which the daemon detects by looking for a running
-`apt-daily-upgrade.service` or `unattended-upgrades.service`. The restart is
-still in the journal, and the `exec` hook still fires, so nothing is lost but
-the mail. Faults are never withheld: a supply that drops during the upgrade
-window mails exactly as it always would.
-
-This covers the automatic path only. A `apt upgrade` you run yourself happens
-in your login session, not in those units, so it still mails — on the
-assumption that if you are at the keyboard you would rather see it.
+`install.sh` also stops `needrestart` from restarting either daemon after a
+library upgrade. On a stock Ubuntu box that would otherwise happen monthly,
+and it is not just the two mails: net-snmp reports `sysUpTime.0` as time since
+*the agent* started, so a restarted SNMP agent looks to LibreNMS exactly like
+the UPS rebooting. The cost is that library fixes wait for a reboot, or for a
+`systemctl restart` you run yourself. Details and how to opt out:
+[`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
 
 Full details, SMTP recipes and the event list: [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
 

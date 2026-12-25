@@ -10,8 +10,10 @@
 #
 # Everything this project owns lives under /opt/drs240 -- code, both config
 # files, and snmpd's persistent directory. The only things written outside
-# that tree are the two systemd unit files and the /usr/local/bin/drs240
-# symlink. /etc/snmp, /var/lib/snmp, /usr/share/snmp and the Pi's own snmpd
+# that tree are the two systemd unit files, the /usr/local/bin/drs240 symlink,
+# and -- if needrestart is installed -- one file in /etc/needrestart/conf.d,
+# which is the only place it reads overrides from.
+# /etc/snmp, /var/lib/snmp, /usr/share/snmp and the Pi's own snmpd
 # are not touched, so the Pi keeps reporting itself as an ordinary Linux host
 # on port 161 and LibreNMS sees two separate devices.
 #
@@ -204,6 +206,18 @@ if [[ -d /etc/apparmor.d ]] && aa-status --enabled 2>/dev/null; then
         warn "    /run/drs240/state-*.json r,"
         warn "    /run/drs240/state.json r,"
     fi
+fi
+
+# needrestart would otherwise bounce both daemons after every library upgrade.
+# That resets the SNMP agent's sysUpTime, which LibreNMS reads as the UPS
+# having rebooted -- see the comments in the file itself for the trade-off.
+if [[ -d /etc/needrestart ]]; then
+    say "Telling needrestart to leave the monitoring stack alone"
+    mkdir -p /etc/needrestart/conf.d
+    cp "$SRC/etc/needrestart/drs240.conf" /etc/needrestart/conf.d/drs240.conf
+    chmod 0644 /etc/needrestart/conf.d/drs240.conf
+    echo "Installed /etc/needrestart/conf.d/drs240.conf."
+    echo "Library updates now need a reboot, or a restart you run yourself."
 fi
 
 say "Enabling services"

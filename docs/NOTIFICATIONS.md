@@ -226,14 +226,14 @@ faults, and collapsing them would hide the difference.
 while an outage continues, with how long it has been running. Set it to `0`
 to get only the transitions.
 
-### Automatic upgrades do not generate mail
+### Automatic upgrades do not restart the daemons, and do not mail
 
 `needrestart`, which Ubuntu installs and wires into apt by default, restarts
-every service holding an upgraded library open. This daemon maps `libc` like
-everything else and `libexpat` through CPython, so a routine glibc security
-update bounces it — and unattended-upgrades often splits its work across more
-than one dpkg transaction, with needrestart running after each, so one upgrade
-window can restart it twice:
+every service holding an upgraded library open. Both of ours qualify: they map
+`libc` like everything else and `libexpat` through CPython. So a routine glibc
+security update bounces them — and unattended-upgrades often splits its work
+across more than one dpkg transaction, with needrestart running after each, so
+one upgrade window can do it twice:
 
 ```
 06:37:29  unattended-upgrade: libc6, libc-bin, locales, ...
@@ -242,44 +242,48 @@ window can restart it twice:
 06:38:01  Stopping drs240d.service ...        <- needrestart, pass 2
 ```
 
-Four mails, none of them about a power supply. The danger is not the noise but
-what the noise does to you: a monthly pair of alarms that never once meant
-anything trains you to skim past the one that does, and that is the failure
-mode a UPS notifier can least afford.
+The mail is the smaller half of the problem. net-snmp reports `sysUpTime.0` as
+the time since **the agent** started, not since the machine booted, so every
+restart of `drs240-snmpd-ups@<unit>` looks to LibreNMS exactly like the UPS
+rebooting. You get the alert whatever the mailer does.
 
-So `startup` and `shutdown` are held back while an upgrade is running. The
-daemon tests for it by looking for the cgroup of `apt-daily-upgrade.service`,
-`unattended-upgrades.service` or `packagekit.service` — a unit's cgroup
-directory exists only while it is running, and `/sys/fs/cgroup` is readable
-without privileges, which the dpkg lock is not. `apt-daily.service` is
-deliberately not in that list: it only refreshes metadata and downloads, so it
-can never be the thing that restarted you, and including it would widen the
-quiet window for nothing.
+`install.sh` therefore drops an override into `/etc/needrestart/conf.d/`:
 
-The suppression is deliberately narrow:
+```perl
+$nrconf{override_rc}{qr(^drs240)} = 0;
+```
+
+That covers `drs240d.service` and every `drs240-snmpd-ups@<unit>.service`
+instance, and nothing else — the anchor leaves your host's own `snmpd` on port
+161 alone. Note that this means *that* agent still restarts, so if you monitor
+the host itself in LibreNMS you may still see a reboot alert for the Linux
+device; add your own override for `^snmpd` if you want it quiet too.
+
+**The trade is real.** Both daemons keep the superseded library mapped until
+something actually restarts them. The exposure is small — neither parses
+anything untrusted from the network — and a kernel update will have you
+rebooting periodically anyway, which picks up everything pending. If you would
+rather take the restarts, delete the file. To get library fixes without a full
+reboot, do it when it suits you:
+
+```bash
+systemctl restart drs240d 'drs240-snmpd-ups@*'
+```
+
+As a second line of defence, in case something else restarts the poller
+mid-upgrade, `startup` and `shutdown` are also not mailed while an upgrade is
+actually running — detected from the cgroup of `apt-daily-upgrade.service`,
+`unattended-upgrades.service` or `packagekit.service`, since a unit's cgroup
+exists only while it runs and `/sys/fs/cgroup` is readable unprivileged, which
+the dpkg lock is not. This is deliberately narrow:
 
 - **Only those two events.** Every fault — `onbattery`, `commfail`,
-  `battdepleted`, all of them — is mailed during an upgrade exactly as it
-  would be at any other time.
-- **Only the automatic path.** An `apt upgrade` you run yourself executes in
-  your login session rather than in those units, so it still mails. If you are
-  at the keyboard you can see the restart happen; the assumption is that you
-  would rather have the confirmation than the silence.
-- **Nothing is hidden.** The journal records the restart as always, the
-  suppression itself is logged with the unit that caused it, and the `exec`
-  hook still runs, so anything automated sees the event regardless:
-
-  ```
-  INFO drs240.notify.a: not mailing shutdown: apt-daily-upgrade.service is
-  running, so this restart is the package manager replacing a library, not a
-  fault
-  ```
-
-There is no setting for this. If you genuinely want mail for every restart,
-the honest fix is to stop the machine restarting the daemon behind your back —
-put an override in `/etc/needrestart/conf.d/` — rather than to be told about
-something you have decided to allow. Bear in mind that then the daemon keeps
-the unpatched library mapped until something reboots it.
+  `battdepleted` — mails during an upgrade exactly as it would otherwise.
+- **Only the automatic path.** An `apt upgrade` you run yourself is in your
+  login session, not in those units, so it still mails.
+- **Nothing is hidden.** The journal is unchanged, the suppression logs which
+  unit caused it, and the `exec` hook fires regardless, so automation still
+  sees every restart.
 
 ## When the network is down too
 
