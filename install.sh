@@ -48,6 +48,14 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# Two installers for one set of files would leave dpkg's records wrong.
+if [[ "$(dpkg-query -W -f '${db:Status-Status}' drs240-bridge 2>/dev/null)" == installed ]]; then
+    echo "The drs240-bridge package is installed here. Use that instead:" >&2
+    echo "  upgrade   sudo apt install ./drs240-bridge_<version>_all.deb" >&2
+    echo "  remove    sudo apt purge drs240-bridge" >&2
+    exit 1
+fi
+
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m    %s\033[0m\n' "$*"; }
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop drs240d.service || true
+fi
+
+# Python's caches are not in the package, and dpkg only removes empty
+# directories.
+find /opt/drs240 -name __pycache__ -type d -prune -exec rm -rf {} +

@@ -1,0 +1,20 @@
+#!/bin/sh
+# "apt remove" keeps /opt/drs240/etc and the user. "apt purge" keeps nothing.
+set -e
+
+if [ "$1" = purge ]; then
+    rm -rf /opt/drs240 /etc/systemd/system/drs240d.service.d
+    deb-systemd-helper purge drs240d.service >/dev/null || true
+    if getent passwd drs240 >/dev/null; then
+        userdel drs240
+    fi
+    # userdel usually takes the group with it; login.defs decides.
+    if getent group drs240 >/dev/null; then
+        groupdel drs240
+    fi
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl reset-failed drs240d.service 2>/dev/null || true
+fi

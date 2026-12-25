@@ -7,6 +7,9 @@ docs/*.pdf
 __pycache__/
 *.py[cod]
 
+# Built by packaging/build-deb.sh, published on the Releases page
+*.deb
+
 # Editors and OS
 .vscode/
 .idea/

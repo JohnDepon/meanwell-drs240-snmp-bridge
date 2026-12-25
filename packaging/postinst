@@ -1,0 +1,65 @@
+#!/bin/sh
+# Does what install.sh does after copying the files. Keep the two in step.
+set -e
+
+[ "$1" = configure ] || exit 0
+
+PREFIX=/opt/drs240
+CONF=$PREFIX/etc/drs240.conf
+
+if ! getent group drs240 >/dev/null; then
+    groupadd --system drs240
+fi
+if ! getent passwd drs240 >/dev/null; then
+    useradd --system --gid drs240 --groups dialout \
+            --home-dir /nonexistent --shell /usr/sbin/nologin drs240
+fi
+
+# Yours to edit, so dpkg does not manage it. The current defaults are always
+# beside it in drs240.conf.dist.
+if [ ! -e "$CONF" ]; then
+    install -m 0644 "$CONF.dist" "$CONF"
+fi
+if grep -qE '^[[:space:]]*password[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONF"; then
+    chgrp drs240 "$CONF"
+    chmod 0640 "$CONF"
+fi
+
+configured=
+for unit in "$PREFIX"/etc/units/*.conf; do
+    [ -e "$unit" ] || continue
+    configured=yes
+    # They hold the SNMP community.
+    chgrp drs240 "$unit"
+    chmod 0640 "$unit"
+done
+
+mkdir -p "$PREFIX/var/snmpd"
+chown -R drs240:drs240 "$PREFIX/var/snmpd"
+chmod 0750 "$PREFIX/var/snmpd"
+
+# First installation of the package, over one made with install.sh: its unit
+# file in /etc would override the package's, now and after every upgrade.
+if [ -z "$2" ]; then
+    rm -f /etc/systemd/system/drs240d.service \
+          /etc/systemd/system/multi-user.target.wants/drs240d.service \
+          /usr/local/bin/drs240
+fi
+
+# Enabled at boot, unless you have disabled it since.
+if deb-systemd-helper --quiet was-enabled drs240d.service; then
+    deb-systemd-helper enable drs240d.service >/dev/null || true
+else
+    deb-systemd-helper update-state drs240d.service >/dev/null || true
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    if [ -n "$configured" ]; then
+        deb-systemd-invoke restart drs240d.service || true
+    fi
+fi
+
+if [ -z "$configured" ]; then
+    echo "No UPS is configured yet. Connect the supplies, then run: sudo drs240 setup"
+fi

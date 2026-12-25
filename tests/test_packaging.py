@@ -6,11 +6,13 @@ reads the shebang as `/bin/bash\r`. It cost a round trip once; it should not
 cost a second one.
 """
 
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +28,10 @@ SKIP_DIRS = {"__pycache__", ".git"}
 # Files that must be directly executable on the Pi.
 SCRIPTS = [
     "install.sh",
+    "packaging/build-deb.sh",
+    "packaging/postinst",
+    "packaging/prerm",
+    "packaging/postrm",
     "examples/drs240-event.sh",
     "bin/drs240",
     "bin/drs240-snmp",
@@ -176,6 +182,7 @@ getent() { [[ -e $R/etc/group ]]; }
 usermod() { :; }; chown() { :; }; chgrp() { :; }
 python3() { :; }; snmpd() { :; }; snmpwalk() { :; }
 apt-get() { echo "apt-get was called"; exit 99; }
+dpkg-query() { return 1; }
 '''
 
 
@@ -224,6 +231,26 @@ else:
             note(output)
         installed = set(tree(root)) - set(before)
         check("  and installs something", len(installed) > 50, True)
+
+        if shutil.which("dpkg-deb"):
+            subprocess.run([os.path.join(ROOT, "packaging", "build-deb.sh"),
+                            directory], check=True, stdout=subprocess.DEVNULL)
+            [deb] = [name for name in os.listdir(directory)
+                     if name.endswith(".deb")]
+            names = subprocess.check_output(
+                ["dpkg-deb", "--fsys-tarfile", os.path.join(directory, deb)])
+            with tarfile.open(fileobj=io.BytesIO(names)) as archive:
+                packed = {name[2:] for name in archive.getnames()}
+            # postinst makes these, as they are not dpkg's to replace.
+            packed |= {"opt/drs240/etc/drs240.conf", "opt/drs240/var",
+                       "opt/drs240/var/snmpd"}
+            check("the .deb holds what install.sh installs",
+                  sorted({name for name in packed ^ installed
+                          if name.startswith("opt/drs240/")
+                          and not name.endswith(".pdf")}), [])
+        else:
+            note("skipped the .deb: no dpkg-deb here")
+
         with open(os.path.join(root, "opt/drs240/etc/units/ups1.conf"),
                   "w") as handle:
             handle.write("[snmp]\n")

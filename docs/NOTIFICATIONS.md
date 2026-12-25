@@ -242,7 +242,7 @@ one upgrade window can do it twice:
 
 What makes that worth preventing is the baseline described above: a restart
 that lands inside a mains failure produces no `onbattery` mail at all. So
-`install.sh` drops an override into `/etc/needrestart/conf.d/`:
+installing puts an override into `/etc/needrestart/conf.d/`:
 
 ```perl
 $nrconf{override_rc}{qr(^drs240d\.service$)} = 0;

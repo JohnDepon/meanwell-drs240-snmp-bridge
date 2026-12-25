@@ -10,7 +10,7 @@ appearing in LibreNMS as its own UPS device. One command detects what is
 connected and configures it, and one service runs all of it:
 
 ```bash
-sudo ./install.sh
+sudo apt install ./drs240-bridge_*.deb     # from the Releases page
 sudo drs240 setup
 ```
 
@@ -155,7 +155,7 @@ event — [`examples/drs240-event.sh`](examples/drs240-event.sh) shuts the
 machine down cleanly when the battery is depleted, and uses `$DRS240_UNIT` so
 only the supply actually feeding the Pi can trigger it.
 
-`install.sh` also stops `needrestart` from restarting `drs240d` after a
+Installing also stops `needrestart` from restarting `drs240d` after a
 library upgrade, which on a stock Ubuntu box would otherwise happen monthly. A
 restart that lands during a mains failure sends no mail about it, because the
 outage was already under way when monitoring began. The cost is that library
@@ -178,29 +178,39 @@ whether the Modbus link itself is healthy.
 
 ## Requirements
 
-- Raspberry Pi (or any Debian/Ubuntu) with `snmpd` installed
-- Python 3.7+ and `python3-serial` — the only dependency
+- Raspberry Pi, or any Debian/Ubuntu
+- `snmpd`, Python 3.7+ and `python3-serial`, which installing brings in
 - A USB RS485 adapter
 - LibreNMS you can drop three files into (see the note on upgrades in
   [`librenms/README.md`](librenms/README.md))
 
 ## Install
 
-On the Pi, from a copy of this directory:
+Download the `.deb` from the
+[latest release](https://github.com/JohnDepon/meanwell-drs240-snmp-bridge/releases/latest)
+to the Pi, and in the same directory:
+
+```bash
+sudo apt install ./drs240-bridge_*.deb
+```
+
+Or install from a copy of this directory instead, not as well:
 
 ```bash
 sudo ./install.sh
 ```
 
-It asks nothing and assumes nothing about what is connected. It installs the
-program, creates an unprivileged `drs240` user in `dialout`, and enables
-`drs240d.service` at boot. **The service will not start until at least one UPS
-is configured**, and says so in the journal if you try.
+Both do the same. Installing asks nothing and assumes nothing about what is
+connected. It installs the program, creates an unprivileged `drs240` user in
+`dialout`, and enables `drs240d.service` at boot. **The service will not start
+until at least one UPS is configured**, and says so in the journal if you try.
 
 Everything lives under `/opt/drs240` — code, config, and each agent's
-persistent directory. The only things written outside that tree are
-`/etc/systemd/system/drs240d.service`, the `/usr/local/bin/drs240` symlink
-and, where needrestart is installed, `/etc/needrestart/conf.d/drs240.conf`.
+persistent directory. The only things written outside that tree are the
+`drs240d.service` unit file, the `drs240` symlink on the PATH and
+`/etc/needrestart/conf.d/drs240.conf`. The package puts the first two under
+`/usr/lib/systemd/system` and `/usr/bin`, `install.sh` under
+`/etc/systemd/system` and `/usr/local/bin`.
 `/etc/snmp`, `/var/lib/snmp`, `/usr/share/snmp` and the Pi's own snmpd are
 left exactly as they are, so the Pi goes on reporting itself as an ordinary
 Linux host on port 161.
@@ -210,9 +220,14 @@ snmpd configuration go in `/run/drs240`, which is tmpfs. On `/opt` the
 readings alone would be a few hundred thousand SD-card writes a day for files
 that are meaningless across a reboot.
 
-Re-running the installer is the normal way to upgrade. It replaces everything
-under `/opt/drs240` except `drs240.conf` and your unit files, and writes the
-current templates beside them as `*.dist` to diff against.
+To upgrade, install the newer `.deb`, or re-run `install.sh` from the newer
+copy. Either replaces everything under `/opt/drs240` except `drs240.conf` and
+your unit files, and writes the current templates beside them as `*.dist` to
+diff against. The package restarts the service for you; after `install.sh`,
+run `sudo systemctl restart drs240d`.
+
+To move from `install.sh` to the package, just install the package. It takes
+over and keeps your configuration.
 
 To remove it all again, see [Uninstall](#uninstall).
 
@@ -560,16 +575,23 @@ The messages are noise either way — snmpd carries on serving everything else
 
 ## Uninstall
 
-From a copy of this directory:
+If you installed the package:
+
+```bash
+sudo apt purge drs240-bridge
+```
+
+If you used `install.sh`, from a copy of this directory:
 
 ```bash
 sudo ./install.sh --uninstall
 ```
 
-This stops the service and removes everything the installer and `drs240 setup`
-created: the service, `/opt/drs240`, the `drs240` command, the needrestart
-override and the `drs240` user. **Your configuration goes too, without
-asking.** To keep it, copy it first:
+Either stops the service and removes everything that installing and
+`drs240 setup` created: the service, `/opt/drs240`, the `drs240` command, the
+needrestart override and the `drs240` user. **Your configuration goes too,
+without asking.** `apt remove` instead of `apt purge` keeps it, or copy it
+first:
 
 ```bash
 sudo cp -a /opt/drs240/etc ~/drs240-etc
@@ -577,10 +599,10 @@ sudo cp -a /opt/drs240/etc ~/drs240-etc
 
 Three things stay:
 
-- the `python3-serial`, `snmpd` and `snmp` packages, since the installer cannot
-  tell whether anything else uses them;
-- lines you added to other files by hand, for example for AppArmor. The script
-  lists any file in `/etc` that still mentions `/opt/drs240`;
+- the `python3-serial`, `snmpd` and `snmp` packages, since something else may
+  use them;
+- lines you added to other files by hand, for example for AppArmor.
+  `sudo grep -rl /opt/drs240 /etc` finds them, and `install.sh` lists them;
 - LibreNMS, usually on another machine: delete the UPS devices there.
 
 If mail is on, expect one last "Monitoring stopped".
@@ -642,6 +664,7 @@ examples/        an event hook script to adapt
 tests/           simulated PSU and eight test suites
 docs/            wiring, registers, UPS-MIB mapping, wiring diagram
 install.sh       installer, and uninstaller with --uninstall
+packaging/       builds the .deb: packaging/build-deb.sh, on any Debian
 LICENSE          GNU GPL v3
 ```
 
