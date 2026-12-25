@@ -42,14 +42,29 @@ MAX_QUEUE = 200
 # The dpkg lock would be the obvious thing to test instead, but it is
 # root-owned and we deliberately do not run as root.
 #
-# apt-daily.service is left out on purpose: it only refreshes metadata and
-# downloads, never installs, so it cannot be what restarted us. Keeping the
-# window as narrow as possible matters -- every second in it is a second a
-# genuine restart would go unmailed.
+# Exactly one unit belongs in this list, and the two obvious additions are
+# both traps:
+#
+#   unattended-upgrades.service  NEVER add this. Despite the name it is not
+#       the upgrade run; it is a permanently active unit whose job is to run
+#       unattended-upgrade-shutdown --wait-for-signal and hold off poweroff
+#       until a pending upgrade finishes. It has been "active" since the last
+#       boot, so its cgroup always exists, and including it suppressed every
+#       restart mail unconditionally -- a silent blind spot, found only by
+#       reading the journal after a deliberate restart.
+#
+#   apt-daily.service  Only refreshes metadata and downloads, never installs,
+#       so it cannot be what restarted us. Including it would widen the quiet
+#       window for nothing.
+#
+# apt-daily-upgrade.service is the one that actually installs, is a true
+# oneshot whose cgroup exists only while it runs, and was active across both
+# restarts in the incident this was written for. Anything added here must be
+# checked the same way: `systemctl is-active` it on an idle machine first. A
+# unit that is active when nothing is upgrading does not narrow the window,
+# it removes the notifications altogether.
 UPGRADE_UNITS = (
     "apt-daily-upgrade.service",
-    "unattended-upgrades.service",
-    "packagekit.service",
 )
 CGROUP_SYSTEM_SLICE = "/sys/fs/cgroup/system.slice"
 

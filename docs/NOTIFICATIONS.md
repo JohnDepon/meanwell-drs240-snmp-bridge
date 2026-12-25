@@ -287,9 +287,17 @@ systemctl restart drs240d 'drs240-snmpd-ups@*'
 As a second line of defence, in case something else restarts the poller
 mid-upgrade, `startup` and `shutdown` are also not mailed while an upgrade is
 actually running — detected from the cgroup of `apt-daily-upgrade.service`,
-`unattended-upgrades.service` or `packagekit.service`, since a unit's cgroup
-exists only while it runs and `/sys/fs/cgroup` is readable unprivileged, which
-the dpkg lock is not. This is deliberately narrow:
+which exists only while that unit runs and is readable unprivileged, unlike
+the dpkg lock.
+
+> Only that one unit is checked, and `unattended-upgrades.service` in
+> particular must never be added despite its name. It is not the upgrade run:
+> it is permanently active from boot, holding off poweroff until any pending
+> upgrade finishes. Treating it as "an upgrade is running" suppresses every
+> restart mail forever. That mistake shipped here briefly and was caught only
+> by reading the journal after a deliberate restart.
+
+This is deliberately narrow:
 
 - **Only those two events.** Every fault — `onbattery`, `commfail`,
   `battdepleted` — mails during an upgrade exactly as it would otherwise.

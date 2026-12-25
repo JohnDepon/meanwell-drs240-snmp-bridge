@@ -497,6 +497,14 @@ check("and clear again once it finishes",
 os.mkdir(os.path.join(slice_dir, "apt-daily.service"))
 check("a metadata refresh is not an upgrade",
       notify.upgrade_in_progress(slice_dir), None)
+
+# unattended-upgrades.service is permanently active on Ubuntu -- it holds off
+# poweroff until a pending upgrade finishes, so its cgroup exists from boot
+# onward. Treating it as "an upgrade is running" silently suppresses every
+# restart mail forever, which is how this was originally got wrong.
+os.mkdir(os.path.join(slice_dir, "unattended-upgrades.service"))
+check("the always-active shutdown helper is not an upgrade",
+      notify.upgrade_in_progress(slice_dir), None)
 shutil.rmtree(slice_dir)
 
 # Now the filter itself, with the real submit path.
