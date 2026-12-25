@@ -214,6 +214,8 @@ Re-running the installer is the normal way to upgrade. It replaces everything
 under `/opt/drs240` except `drs240.conf` and your unit files, and writes the
 current templates beside them as `*.dist` to diff against.
 
+To remove it all again, see [Uninstall](#uninstall).
+
 ### Set up the supplies
 
 With them wired and powered:
@@ -556,6 +558,33 @@ sudo systemctl restart snmpd
 The messages are noise either way — snmpd carries on serving everything else
 — but they fill the log.
 
+## Uninstall
+
+From a copy of this directory:
+
+```bash
+sudo ./install.sh --uninstall
+```
+
+This stops the service and removes everything the installer and `drs240 setup`
+created: the service, `/opt/drs240`, the `drs240` command, the needrestart
+override and the `drs240` user. **Your configuration goes too, without
+asking.** To keep it, copy it first:
+
+```bash
+sudo cp -a /opt/drs240/etc ~/drs240-etc
+```
+
+Three things stay:
+
+- the `python3-serial`, `snmpd` and `snmp` packages, since the installer cannot
+  tell whether anything else uses them;
+- lines you added to other files by hand, for example for AppArmor. The script
+  lists any file in `/etc` that still mentions `/opt/drs240`;
+- LibreNMS, usually on another machine: delete the UPS devices there.
+
+If mail is on, expect one last "Monitoring stopped".
+
 ## Where the numbers come from
 
 Register addresses, scaling, bit definitions and timing are from the MEAN WELL
@@ -612,7 +641,7 @@ librenms/        the LibreNMS patch: OS definition, discovery, icon, setup
 examples/        an event hook script to adapt
 tests/           simulated PSU and eight test suites
 docs/            wiring, registers, UPS-MIB mapping, wiring diagram
-install.sh       installer
+install.sh       installer, and uninstaller with --uninstall
 LICENSE          GNU GPL v3
 ```
 

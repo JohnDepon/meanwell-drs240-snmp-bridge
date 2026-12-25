@@ -1,7 +1,8 @@
 #!/bin/bash
 # Install the DRS-240 Modbus-to-SNMP bridge on a Raspberry Pi (or any Debian).
 #
-#   sudo ./install.sh
+#   sudo ./install.sh               install, or upgrade
+#   sudo ./install.sh --uninstall   remove all of it, your configuration too
 #
 # What it sets up:
 #   drs240d.service   the whole system in one service, enabled at boot: it
@@ -36,6 +37,12 @@ UNIT_DIR=$CONF_DIR/units
 VAR_DIR=$PREFIX/var/snmpd
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# A mistyped option must not install, or remove, anything.
+case "$*" in
+    ""|--uninstall) ;;
+    *) echo "Usage: sudo ./install.sh [--uninstall]" >&2; exit 2 ;;
+esac
+
 if [[ $EUID -ne 0 ]]; then
     echo "Run this with sudo." >&2
     exit 1
@@ -43,6 +50,42 @@ fi
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m    %s\033[0m\n' "$*"; }
+
+# Everything the rest of this script creates, in reverse. Safe to run again if
+# it stops half way.
+if [[ "$*" == --uninstall ]]; then
+    say "Stopping and removing the service"
+    if [[ -f /etc/systemd/system/drs240d.service ]]; then
+        systemctl disable --now drs240d.service
+    fi
+    # The .d directory is what `systemctl edit drs240d` makes.
+    rm -rf /etc/systemd/system/drs240d.service /etc/systemd/system/drs240d.service.d
+    systemctl daemon-reload
+    # Or a service that had failed stays listed as "not-found failed".
+    systemctl reset-failed drs240d.service 2>/dev/null || true
+
+    say "Removing the program, its configuration and its user"
+    rm -rf "$PREFIX"
+    rm -f /usr/local/bin/drs240 /etc/needrestart/conf.d/drs240.conf
+    if id -u drs240 >/dev/null 2>&1; then
+        userdel drs240
+    fi
+    # userdel usually takes the group with it; login.defs decides.
+    if getent group drs240 >/dev/null; then
+        groupdel drs240
+    fi
+    echo "Done. Nothing is left in $PREFIX."
+
+    # Lines the documentation has people add by hand, for AppArmor or msmtp.
+    leftovers=$(grep -rlsIF "$PREFIX" /etc || true)
+    if [[ -n "$leftovers" ]]; then
+        warn "These files of yours still mention $PREFIX:"
+        printf '      %s\n' "$leftovers"
+    fi
+    echo "The python3-serial, snmpd and snmp packages stay: other software may"
+    echo "use them. In LibreNMS, delete the UPS devices yourself."
+    exit 0
+fi
 
 say "Checking dependencies"
 missing=()

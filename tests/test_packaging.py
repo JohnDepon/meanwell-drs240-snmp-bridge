@@ -7,6 +7,9 @@ cost a second one.
 """
 
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -151,5 +154,94 @@ check("no unit files shipped",
       [name for name in os.listdir(os.path.join(ROOT, "etc"))
        if name not in ("drs240.conf", "unit.conf.dist", "needrestart",
                        "units")], [])
+
+section("uninstalling leaves the machine as it was")
+# install.sh itself, with its paths moved under a scratch directory and the
+# commands that would change this machine replaced.
+STUBS = r'''
+R='%s'
+WANTS=$R/etc/systemd/system/multi-user.target.wants/drs240d.service
+systemctl() {
+    case "$*" in
+        "enable drs240d.service") touch "$WANTS" ;;
+        "disable --now drs240d.service") rm "$WANTS" ;;
+    esac
+}
+useradd() { touch "$R/etc/user"; }
+userdel() { rm "$R/etc/user"; }
+id() { [[ -e $R/etc/user ]]; }
+groupadd() { touch "$R/etc/group"; }
+groupdel() { rm "$R/etc/group"; }
+getent() { [[ -e $R/etc/group ]]; }
+usermod() { :; }; chown() { :; }; chgrp() { :; }
+python3() { :; }; snmpd() { :; }; snmpwalk() { :; }
+apt-get() { echo "apt-get was called"; exit 99; }
+'''
+
+
+def tree(root):
+    return sorted(os.path.relpath(os.path.join(where, name), root)
+                  for where, dirs, files in os.walk(root)
+                  for name in dirs + files)
+
+
+if os.name == "nt" and "MSYSTEM" not in os.environ:
+    note("skipped: needs a Unix shell")
+else:
+    with tempfile.TemporaryDirectory() as directory:
+        root = directory.replace("\\", "/") + "/root"
+        for path in ("etc/needrestart/conf.d", "etc/snmp", "opt",
+                     "etc/systemd/system/multi-user.target.wants",
+                     "usr/local/bin"):
+            os.makedirs(os.path.join(root, path))
+        for path in ("etc/snmp/snmpd.conf", "etc/needrestart/conf.d/x.conf"):
+            open(os.path.join(root, path), "w").close()
+
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as handle:
+            text = handle.read()
+        text = re.sub(r"(?<![\w.])/(?=(etc|opt/drs240|usr/local)\b)",
+                      lambda _match: root + "/", text)
+        text = text.replace("$EUID", "0")
+        text = re.sub(r"(?m)^SRC=.*$",
+                      lambda _match: "SRC='%s'" % ROOT.replace("\\", "/"), text)
+        script = os.path.join(directory, "install.sh")
+        with open(script, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(STUBS % root + text)
+
+        def run(*args):
+            result = subprocess.run([shutil.which("bash"), script, *args],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            return result.returncode, result.stdout.decode("utf-8", "replace")
+
+        before = tree(root)
+        check("a mistyped option is refused", run("--unistall")[0], 2)
+        check("  and changes nothing", tree(root) == before, True)
+
+        code, output = run()
+        check("install succeeds", code, 0)
+        if code:
+            note(output)
+        installed = set(tree(root)) - set(before)
+        check("  and installs something", len(installed) > 50, True)
+        with open(os.path.join(root, "opt/drs240/etc/units/ups1.conf"),
+                  "w") as handle:
+            handle.write("[snmp]\n")
+        os.makedirs(os.path.join(root, "etc/systemd/system/drs240d.service.d"))
+        with open(os.path.join(root, "etc/snmp/snmpd.conf"), "w") as handle:
+            handle.write("extend ups %s/opt/drs240/bin/drs240\n" % root)
+
+        code, output = run("--uninstall")
+        check("uninstall succeeds", code, 0)
+        if code:
+            note(output)
+        check("  leaving nothing behind",
+              sorted(set(tree(root)) - set(before)), [])
+        check("  and taking nothing else", sorted(set(before) - set(tree(root))),
+              [])
+        check("  and names files that still mention it",
+              "/etc/snmp/snmpd.conf" in output, True)
+        check("running it again is harmless", run("--uninstall")[0], 0)
+        check("  still nothing else gone", tree(root) == before, True)
 
 sys.exit(finish("PACKAGING"))
