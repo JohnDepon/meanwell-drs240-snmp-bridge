@@ -20,7 +20,7 @@ fi
 if [ ! -e "$CONF" ]; then
     install -m 0644 "$CONF.dist" "$CONF"
 fi
-if grep -qE '^[[:space:]]*password[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONF"; then
+if grep -qE '^[[:space:]]*(password|access_token)[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONF"; then
     chgrp drs240 "$CONF"
     chmod 0640 "$CONF"
 fi

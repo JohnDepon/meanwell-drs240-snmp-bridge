@@ -1,9 +1,9 @@
-# Email notification
+# Notifications by email and Matrix
 
 The poller watches the DRS-240's three status registers on a fast tick —
-every 2 seconds by default — so a mains failure is detected and mailed within
+every 2 seconds by default — so a mains failure is detected and sent within
 a couple of seconds rather than at the next monitoring cycle. That is the same
-responsiveness apcupsd gives you, and it is independent of LibreNMS: mail goes
+responsiveness apcupsd gives you, and it is independent of LibreNMS: messages go
 out whether or not anything is polling the SNMP agent.
 
 Reading three registers every 2 s is about 150 ms of bus time per tick, which
@@ -31,8 +31,8 @@ the more recent of the two.
 
 ## Quick start
 
-Edit `/opt/drs240/etc/drs240.conf`. Mail settings are shared: every UPS uses
-the same server and the same recipients unless its own file says otherwise,
+Edit `/opt/drs240/etc/drs240.conf`. These settings are shared: every UPS uses
+the same servers and the same recipients unless its own file says otherwise,
 and each one gets its own event detection.
 
 ```ini
@@ -47,8 +47,8 @@ Then check it before trusting it:
 
 ```bash
 sudo drs240 notify              # what is configured, and whether it will work
-sudo drs240 notify --preview    # print the message it would send
-sudo drs240 notify --test       # actually send one
+sudo drs240 notify --preview    # print the messages it would send
+sudo drs240 notify --test       # actually send one by each method
 sudo systemctl restart drs240d
 ```
 
@@ -74,10 +74,23 @@ for that UPS — different recipients for different racks, or `enabled = no` to 
 SNMP sensors.
 
 `drs240 notify` tells you up front if the setup is broken — a missing MTA, an
-SMTP username with no password, an unreachable host — rather than letting you
+SMTP username with no password, a Matrix room given by name — rather than letting you
 discover it during an outage.
 
-## Choosing a delivery method
+## Choosing delivery methods
+
+`method` takes one or several. With several, every event goes out by all of
+them:
+
+```ini
+[notify]
+method = smtp, matrix
+```
+
+Each has its own queue and its own retries. If the mail server is down, the
+Matrix message still goes out at once, and the other way round; the same holds
+if one of them is set up wrong. The event filter, `min_interval` and the
+reminders apply to all of them alike.
 
 ### `method = sendmail`
 
@@ -142,13 +155,81 @@ sudo chown drs240 /opt/drs240/etc/smtp.pass
 
 **Use `password_file`, not `password`.** `/opt/drs240/etc/drs240.conf` is
 normally world-readable. The daemon logs a warning at start-up if it finds a
-password sitting in the open there, and `drs240 notify` repeats it.
+password or an access token sitting in the open there, and `drs240 notify` repeats it.
 
 `security` is `starttls` (port 587), `ssl` (465) or `none` (25). Leave `port`
 blank to get the default for the chosen security.
 
 For Gmail and similar, `username` is the full address and the password must be
 an app password, not the account password.
+
+### `method = matrix`
+
+Posts to a room on any Matrix homeserver, matrix.org or your own. The bridge
+talks to the homeserver directly; no bot software is involved.
+
+**The room must not be encrypted.** The bridge cannot encrypt, so in an
+encrypted room its messages carry a warning, and some clients may not show
+them. Encryption cannot be turned off again, so make a new room: in Element,
+switch off "Enable end-to-end encryption" while creating it.
+
+1. **Make an account for the bridge**, for example `ups-bot`. Your own would
+   work, but Matrix does not notify you about messages from yourself.
+
+2. **Make the room** without encryption and invite that account. Sign in as
+   `ups-bot` once, in a private browser window, and accept the invitation.
+
+3. **Get an access token** by logging in from the command line. Do not copy the
+   one Element shows under Help & About: on matrix.org and other servers with
+   the newer login service it expires after five minutes, and elsewhere it dies
+   when that session signs out. The space in front of `curl` keeps the password
+   out of the shell history on Debian and Ubuntu:
+
+   ```bash
+    curl -s https://matrix.example.org/_matrix/client/v3/login -d '{
+     "type": "m.login.password",
+     "identifier": {"type": "m.id.user", "user": "ups-bot"},
+     "password": "the-password",
+     "initial_device_display_name": "drs240"}'
+   ```
+
+   The answer contains `"access_token": "..."`. This needs an account with a
+   password; one that only signs in through Google or similar has none.
+
+4. **Store the token** where only the service can read it:
+
+   ```bash
+    sudo sh -c 'printf "%s" "the-token" > /opt/drs240/etc/matrix.token'
+   sudo chmod 0600 /opt/drs240/etc/matrix.token
+   sudo chown drs240 /opt/drs240/etc/matrix.token
+   ```
+
+5. **Configure it** in `/opt/drs240/etc/drs240.conf`. The room ID is in
+   Element's room settings, under Advanced. It starts with `!` and is not the
+   room's name or its `#address`:
+
+   ```ini
+   [notify]
+   enabled = yes
+   method = smtp, matrix
+
+   [matrix]
+   homeserver = https://matrix.example.org
+   room = !OGEhHVWSdvArJzumhm:example.org
+   access_token_file = /opt/drs240/etc/matrix.token
+   ```
+
+6. **Test it, then restart the service:**
+
+   ```bash
+   sudo drs240 notify --test
+   sudo systemctl restart drs240d
+   ```
+
+Then set the room to notify you about all messages on your phone.
+
+To send one UPS to a different room, repeat `[matrix]` with another `room` in
+its unit file. To replace a token, do steps 3 and 4 again and restart.
 
 ## The events
 
@@ -190,7 +271,7 @@ terminology.
 | `startup` | info | Monitoring started | Monitoring of the power supply has started. |
 | `shutdown` | info | Monitoring stopped | Monitoring of the power supply has stopped. No further alerts will be sent until it starts again. |
 
-To mail only some of them:
+To send only some of them:
 
 ```ini
 events = onbattery, offbattery, battlow, battdepleted, commfail
@@ -205,14 +286,14 @@ running `drs240 notify` once after editing.
 The first poll after start-up establishes a baseline and raises nothing. If
 the poller restarts during an outage you do not get a fresh `onbattery` for a
 condition that was already true — you get `startup`, and then the next real
-change. Restarts caused by an automatic package upgrade are not mailed at all
+change. Restarts caused by an automatic package upgrade are not sent at all
 (below); exclude `startup` and `shutdown` from `events` if you want the rest
 of them quiet too.
 
 ## Not being flooded
 
-`min_interval` (default 60 s) is the shortest gap between two mails about the
-same event. A mains supply that flaps on and off produces one `onbattery` and
+`min_interval` (default 60 s) is the shortest gap between two messages about
+the same event. A mains supply that flaps on and off produces one `onbattery` and
 one `offbattery` per minute at most, not one per flap.
 
 The window is **per supply**, not global: if a shared mains feed drops, every
@@ -302,11 +383,12 @@ This is deliberately narrow:
 
 ## When the network is down too
 
-The event most worth mailing is the one most likely to break mail: a power cut
-that also takes out the switch. The sender retries with a doubling backoff —
+The event most worth sending is the one most likely to stop it going out: a
+power cut that also takes out the switch. Each method retries with a doubling backoff —
 30 s, 60 s, 120 s, 240 s, 480 s by default, about fifteen minutes in total —
-and the retry loop runs on its own thread so polling, SNMP and the state file
-carry on regardless.
+and the retry loop runs on its own thread so polling, SNMP, the state file and
+the other methods carry on regardless. A Matrix message whose confirmation got
+lost is retried without appearing twice.
 
 If it still cannot get through, the failure is logged and the next event is
 attempted normally. Nothing blocks and nothing is retried forever.
@@ -316,7 +398,7 @@ better, queueing for hours. That is the main argument for using it.
 
 ## Running a command on an event
 
-`exec` runs a program for every event, whatever the mail filter says, the way
+`exec` runs a program for every event, whatever the `events` filter says, the way
 apcupsd's event scripts work:
 
 ```ini
@@ -352,7 +434,7 @@ battery ran flat is a self-inflicted outage. The example script has a
 `PI_UNIT` variable at the top for exactly this.
 
 The hook runs for events excluded from `events`, deliberately: you may want to
-act on something you do not want an email about.
+act on something you do not want a message about.
 
 ## What a message looks like
 
@@ -385,7 +467,10 @@ Status:            AC input out of range; Running on battery (UPS mode)
 Alarms:            onBattery, inputBad
 ```
 
-Critical events carry `X-Priority: 1`, and every message is marked
+In Matrix the subject is the first line, in bold, the explanation follows as
+ordinary text, and the readings are in a fixed-width block.
+
+Critical mail carries `X-Priority: 1`, and every mail is marked
 `Auto-Submitted: auto-generated` so it will not trigger vacation responders.
 `X-DRS240-Event` carries the event name for filtering.
 
@@ -420,7 +505,14 @@ maximum of four, leave it blank and let it track `interval`.
 
 **`drs240 notify --test` fails.** The error names the transport and the
 failure. For SMTP, check `host`, `port` and `security` agree — starttls on
-465 or ssl on 587 will both hang until the timeout.
+465 or ssl on 587 will both hang until the timeout. For Matrix, the server's
+own reason is shown: `M_FORBIDDEN` means that the account has not joined the
+room or may not post there, `M_UNKNOWN_TOKEN` that the token has expired or was
+logged out.
+
+**Matrix messages arrive without a notification.** Set the room to notify for
+all messages in your client, and check that the bridge does not use your own
+account.
 
 **Nothing arrives, but the test worked.** Check `enabled = yes`, and that the
 event you expected is in `events`. `journalctl -u drs240d | grep -i event`

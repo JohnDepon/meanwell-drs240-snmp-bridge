@@ -21,7 +21,7 @@ Built for DRS-240-24s on a Raspberry Pi with a Waveshare USB-to-RS485
 adapter, but nothing here is specific to that combination.
 
 - **Wiring and pinout:** [`docs/WIRING.md`](docs/WIRING.md) · [wiring diagram](docs/wiring-diagram.md) (viewable here; [print version](docs/wiring-diagram.html))
-- **Email alerts on power events:** [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md)
+- **Email and Matrix alerts on power events:** [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md)
 - **LibreNMS patch and setup:** [`librenms/README.md`](librenms/README.md)
 - **How the PSU maps onto UPS-MIB:** [`docs/UPS-MIB.md`](docs/UPS-MIB.md)
 - **Modbus register reference:** [`docs/REGISTERS.md`](docs/REGISTERS.md)
@@ -123,13 +123,13 @@ bus topology.
   healthy supplies never notice. If you expect one to be absent for long
   stretches, lower `retries` in `drs240.conf`; it applies to the whole bus.
 
-## Email alerts, without waiting for a poller
+## Email and Matrix alerts, without waiting for a poller
 
 Independently of LibreNMS, the bridge watches each supply's status registers
-every two seconds and mails you the moment something changes — mains lost,
-mains back, battery low, overload, comms lost — the way apcupsd does. Local
-sendmail or a remote SMTP server (`method = smtp` with an `[smtp]` block),
-whichever you configure.
+every two seconds and tells you the moment something changes — mains lost,
+mains back, battery low, overload, comms lost — the way apcupsd does. By local
+sendmail, a remote SMTP server, a Matrix room, or several of them at once:
+`method = smtp, matrix` with an `[smtp]` and a `[matrix]` block.
 
 ```ini
 [notify]
@@ -141,16 +141,16 @@ to = ops@example.org
 
 ```bash
 sudo drs240 notify           # what is configured, and whether it works
-sudo drs240 notify --test    # send one now, don't wait for an outage
+sudo drs240 notify --test    # send one by each method now, don't wait for an outage
 ```
 
-The subject starts with the unit's name, so mail from two identical supplies
-can be told apart. Each unit has its own event detector and its own dedup
+The subject starts with the unit's name, so messages from two identical
+supplies can be told apart. Each unit has its own event detector and its own dedup
 window, so a mains failure on one does not suppress the other's.
 
 Failed sends retry with a backoff spanning about fifteen minutes, because the
-event most worth mailing is the one most likely to have taken the network with
-it. There is also an apcupsd-style `exec` hook for running a script on an
+event most worth sending is the one most likely to have taken the network with
+it. One method being down does not hold up the others. There is also an apcupsd-style `exec` hook for running a script on an
 event — [`examples/drs240-event.sh`](examples/drs240-event.sh) shuts the
 machine down cleanly when the battery is depleted, and uses `$DRS240_UNIT` so
 only the supply actually feeding the Pi can trigger it.
@@ -163,7 +163,7 @@ fixes, including those for the snmpd processes it runs, wait for a reboot or a
 restart you run yourself. The uptime LibreNMS shows is unaffected either way:
 the agents serve `hrSystemUptime`, the machine's own.
 
-Full details, SMTP recipes and the event list: [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
+Full details, SMTP and Matrix recipes and the event list: [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
 
 ## What LibreNMS discovers
 
@@ -298,7 +298,7 @@ Two kinds of file, and every setting belongs in exactly one of them:
 
 | File | Holds |
 |---|---|
-| `/opt/drs240/etc/drs240.conf` | What the supplies share: serial port, poll timing, mail, logging. Nothing about an individual UPS, even if there is only one. |
+| `/opt/drs240/etc/drs240.conf` | What the supplies share: serial port, poll timing, mail, Matrix, logging. Nothing about an individual UPS, even if there is only one. |
 | `/opt/drs240/etc/units/<name>.conf` | Everything about one UPS: its address, name, battery, and SNMP port, community and allowed addresses. |
 
 A setting in the wrong file is ignored, with a warning in the log naming the
@@ -345,8 +345,8 @@ sudo systemctl restart drs240d
 
 **To remove a UPS**, delete its file and restart the service.
 
-`[poll]`, `[notify]` and `[smtp]` settings in `drs240.conf` are defaults, and
-can be repeated in a unit file to change them for that UPS only — a different
+`[poll]`, `[notify]`, `[smtp]` and `[matrix]` settings in `drs240.conf` are
+defaults, and can be repeated in a unit file to change them for that UPS only — a different
 `to =` for one rack, for example.
 
 **There are no snmpd files to edit.** The service generates each agent's
@@ -370,9 +370,9 @@ rouser drs240ro priv -V upsonly
 | `drs240 probe --dump` | Also dump every documented register, both function codes |
 | `drs240 read` | Read one supply directly and print it, once |
 | `drs240 ups` | Show the UPS-MIB view, including active alarms |
-| `drs240 notify` | Show the email setup and whether it will work |
-| `drs240 notify --test` | Send a test message now |
-| `drs240 notify --preview` | Print the message instead of sending it |
+| `drs240 notify` | Show the email and Matrix setup and whether it will work |
+| `drs240 notify --test` | Send a test message now, by each method |
+| `drs240 notify --preview` | Print the messages instead of sending them |
 | `drs240 notify --list-events` | Every event name you can filter on |
 | `drs240 ups --walk` | Print every UPS-MIB OID with its value |
 | `drs240 walk` | Same for the bridge's own enterprise tree |
@@ -409,7 +409,7 @@ stored in a register. [`docs/WIRING.md`](docs/WIRING.md) has the table.
 
 `tests/` carries a simulated DRS-240-24 and eight suites — Modbus framing and
 scaling, the poller and enterprise tree, the UPS-MIB presentation, event
-detection with email delivery against a real SMTP conversation, the multi-unit
+detection with delivery to a real SMTP conversation and a small Matrix server, the multi-unit
 sharing boundary, setup and the service itself, and the packaging. No hardware
 required:
 
@@ -646,7 +646,7 @@ drs240/          the package
                  watched; *.conf.in beside it are its templates
   setup.py       `drs240 setup`: detect the supplies, write their unit files
   events.py      edge-triggered event detection
-  notify.py      email delivery over SMTP or sendmail, plus the exec hook
+  notify.py      delivery over SMTP, sendmail and Matrix, plus the exec hook
   upsmib.py      RFC 1628 presentation
   oids.py        the bridge's own enterprise tree
   passpersist.py net-snmp pass_persist, serves either tree

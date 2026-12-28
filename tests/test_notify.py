@@ -1,7 +1,8 @@
-"""Event detection and email delivery.
+"""Event detection, and delivery by email and Matrix.
 
-Delivery is exercised against a real SMTP conversation on localhost and a
-stand-in sendmail binary, so the transports are tested rather than mocked out.
+Delivery is exercised against a real SMTP conversation on localhost, a
+stand-in sendmail binary and a small Matrix homeserver, so the transports are
+tested rather than mocked out.
 """
 
 import email
@@ -299,8 +300,8 @@ cfg = make_config(notify={"enabled": "yes", "method": "smtp",
 service = notify.NotificationService(cfg, hostname="modbus")
 check("transport describes itself",
       service.describe().startswith("smtp 127.0.0.1:%d (none)" % port), True)
-service.send_now(events.Event("onbattery", "Running on battery",
-                              events.CRITICAL, state))
+service.channels[0].send_now(
+    events.Event("onbattery", "Running on battery", events.CRITICAL, state))
 deadline = time.time() + 5
 while not received and time.time() < deadline:
     time.sleep(0.05)
@@ -321,7 +322,7 @@ bad = make_config(notify={"enabled": "yes", "method": "smtp",
                         "security": "none", "timeout": "1"})
 svc = notify.NotificationService(bad, hostname="modbus")
 try:
-    svc.send_now(events.Event("test", "Test", events.INFO, state))
+    svc.channels[0].send_now(events.Event("test", "Test", events.INFO, state))
     check("raises DeliveryError", False, True)
 except notify.DeliveryError as exc:
     check("raises DeliveryError", True, True)
@@ -345,8 +346,8 @@ if os.name == "posix":
                               "sendmail_path": fake})
     svc = notify.NotificationService(cfg, hostname="modbus")
     check("describes itself", svc.describe().startswith("sendmail"), True)
-    svc.send_now(events.Event("offbattery", "Mains power restored",
-                              events.INFO, state))
+    svc.channels[0].send_now(events.Event("offbattery", "Mains power restored",
+                                          events.INFO, state))
     delivered = email.message_from_string(open(spool).read())
     check("sendmail got the message", delivered["X-DRS240-Event"], "offbattery")
     check("  with the right recipient", delivered["To"], "ops@example.org")
@@ -358,10 +359,159 @@ cfg = make_config(notify={"enabled": "yes", "method": "sendmail",
                           "from": "a@b.c", "to": "d@e.f",
                           "sendmail_path": "/nonexistent/sendmail"})
 svc = notify.NotificationService(cfg)
-check("setup error recorded", svc.setup_error is not None, True)
-check("  and it names the fix", "Install an MTA" in (svc.setup_error or ""),
-      True)
+check("it names the fix",
+      "Install an MTA" in (svc.channels[0].setup_error or ""), True)
 check("describe() says so", svc.describe().startswith("MISCONFIGURED"), True)
+
+# --------------------------------------------------------------------------
+import http.server  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+import urllib.parse  # noqa: E402
+
+ROOM = "!UpsRoom:example.org"
+TOKEN = "syt_secret_token"
+
+
+class Homeserver(http.server.BaseHTTPRequestHandler):
+    """The one Matrix request the bridge makes, as the specification has it."""
+    posted = {}                 # transaction ID -> content, as a real one keeps
+    requests = 0
+    lose_answers = 0            # accept the message, then drop the connection
+    answer = None               # (status, body) to give instead
+
+    def do_PUT(self):
+        cls = Homeserver
+        cls.requests += 1
+        content = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        prefix = ("/_matrix/client/v3/rooms/%s/send/m.room.message/"
+                  % urllib.parse.quote(ROOM, safe=""))
+        if cls.answer:
+            status, body = cls.answer
+        elif not self.path.startswith(prefix):
+            status, body = 404, b'{"errcode": "M_UNRECOGNIZED"}'
+        elif self.headers["Authorization"] != "Bearer " + TOKEN:
+            status, body = 401, (b'{"errcode": "M_UNKNOWN_TOKEN", "error": '
+                                 b'"Invalid access token passed."}')
+        else:
+            cls.posted[self.path[len(prefix):]] = content
+            status, body = 200, b'{"event_id": "$abc"}'
+            if cls.lose_answers:
+                cls.lose_answers -= 1
+                self.close_connection = True
+                return
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Homeserver)
+threading.Thread(target=web.serve_forever, daemon=True).start()
+HOMESERVER = "http://127.0.0.1:%d" % web.server_port
+
+
+def both(smtp_port=port, notify_extra=(), **matrix):
+    return notify.NotificationService(make_config(
+        notify=dict({"enabled": "yes", "method": "smtp, matrix",
+                     "from": "a@b.c", "to": "ops@example.org"}, **dict(notify_extra)),
+        smtp={"host": "127.0.0.1", "port": str(smtp_port), "security": "none",
+              "timeout": "2"},
+        matrix=dict({"homeserver": HOMESERVER, "room": ROOM,
+                     "access_token": TOKEN}, **matrix)), hostname="modbus")
+
+
+def refusal(svc, event):
+    try:
+        svc.channels[1].send_now(event)
+    except notify.DeliveryError as exc:
+        return str(exc)
+    return "sent"
+
+
+section("mail and Matrix at the same time")
+outage = events.Event("onbattery", "Running on <battery>", events.CRITICAL,
+                      state)
+received.clear()
+svc = both()
+check("both are described", svc.describe(),
+      "smtp 127.0.0.1:%d (none) -> ops@example.org; matrix %s -> room %s"
+      % (port, HOMESERVER, ROOM))
+svc.start()
+svc.submit(outage)
+svc.stop(timeout=10)
+check("one mail and one Matrix message",
+      (len(received), len(Homeserver.posted)), (1, 1))
+content = list(Homeserver.posted.values())[0]
+check("not a notice, which clients keep silent", content["msgtype"], "m.text")
+check("starts with the subject line, for the phone's notification",
+      content["body"].startswith(
+          "[ups1] CRITICAL: Running on <battery>\n\nThe mains supply"), True)
+check("has the readings", "\nAC input:          " in content["body"], True)
+check("the formatted version is escaped",
+      ("on &lt;battery&gt;</strong>" in content["formatted_body"],
+       "<battery>" in content["formatted_body"]), (True, False))
+
+section("one that is down does not hold up the other")
+Homeserver.posted.clear()
+svc = both(smtp_port=1)
+svc.start()
+svc.submit(outage)
+deadline = time.time() + 10
+while not Homeserver.posted and time.time() < deadline:
+    time.sleep(0.05)
+check("Matrix sends while mail waits to retry", len(Homeserver.posted), 1)
+svc.stop(timeout=0)
+
+received.clear()
+missing = os.path.join(tmp, "no-such-file")
+svc = both(access_token_file=missing)
+svc.start()
+svc.submit(outage)
+svc.stop(timeout=10)
+check("mail sends while Matrix is set up wrong", len(received), 1)
+check("  and the reason names the file",
+      missing in svc.describe() and "MISCONFIGURED matrix" in svc.describe(),
+      True)
+
+section("a retry after a lost answer does not post twice")
+Homeserver.posted.clear()
+Homeserver.requests = 0
+Homeserver.lose_answers = 1
+svc = both(notify_extra={"method": "matrix", "retry_backoff": "0.1"})
+svc.start()
+svc.submit(outage)
+svc.stop(timeout=10)
+check("two requests, one message",
+      (Homeserver.requests, len(Homeserver.posted)), (2, 1))
+
+section("Matrix refusals say what to do")
+Homeserver.answer = (403, b'{"errcode": "M_FORBIDDEN", "error": "not in room"}')
+check("not in the room", "is the account in the room" in refusal(both(), outage),
+      True)
+Homeserver.answer = (200, b"<html>welcome</html>")
+check("a web site is not a homeserver",
+      "not a Matrix homeserver" in refusal(both(), outage), True)
+Homeserver.answer = (502, b"<html>bad gateway</html>")
+check("a proxy's error page", "HTTP 502" in refusal(both(), outage), True)
+Homeserver.answer = None
+message = refusal(both(access_token="wrong_token"), outage)
+check("an expired token", "how to get one that lasts" in message, True)
+check("  without printing it", "wrong_token" in message, False)
+for what, setting, expected in [
+        ("an address without https://", {"homeserver": "matrix.example.org"},
+         "https://matrix.example.org"),
+        ("a room alias", {"room": "#ups:example.org"}, "starts with !"),
+        ("no token", {"access_token": ""}, "access_token_file must be set"),
+        ("a token with a line break", {"access_token": "a\nb"},
+         "without spaces")]:
+    check(what, expected in (both(**setting).channels[1].setup_error or ""),
+          True)
+web.shutdown()
+web.server_close()
 
 # --------------------------------------------------------------------------
 section("filtering and de-duplication")
@@ -409,6 +559,11 @@ if os.name == "posix":
         os.chmod(handle.name, 0o644)
         check("0644", "sudo chmod 0640" in (cfg.warn_about_permissions() or ""),
               True)
+        token = make_config(matrix={"access_token": "x"})
+        token.path = handle.name
+        check("a Matrix token as well",
+              "set [matrix] access_token_file" in
+              (token.warn_about_permissions() or ""), True)
         os.chmod(handle.name, 0o640)
         check("0640, as the warning asks for", cfg.warn_about_permissions(),
               None)
@@ -420,12 +575,10 @@ svc = notify.NotificationService(make_config())
 check("not enabled", svc.enabled, False)
 check("describe() says disabled", svc.describe(), "disabled")
 svc.submit(events.Event("onbattery", "t", events.CRITICAL, state))
-check("submitting is a no-op", svc.sent, 0)
+check("submitting is a no-op", svc.channels[0]._queue.empty(), True)
 
 # --------------------------------------------------------------------------
 section("end to end: poller loop detects an outage and mails it")
-import threading  # noqa: E402
-
 sim.reset()
 received.clear()
 cfg = make_config(
@@ -523,12 +676,12 @@ shutil.rmtree(slice_dir)
 
 # Now the filter itself, with the real submit path.
 sent = []
+from types import SimpleNamespace                                # noqa: E402
+
 cfg = make_config(notify={"enabled": "yes", "method": "none"})
 svc = notify.NotificationService(cfg)
 svc.enabled = True
-svc.setup_error = None
-svc.transport = None
-svc._queue.put_nowait = lambda e: sent.append(e.name)
+svc.channels = [SimpleNamespace(submit=lambda e: sent.append(e.name))]
 
 det = events.EventDetector(on_battery_reminder=0)
 state = poll(daemon.Poller(make_config()))

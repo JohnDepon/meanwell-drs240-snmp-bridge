@@ -329,10 +329,12 @@ def cmd_notify(args, cfg):
     service = notify.NotificationService(cfg)
     print("Notifications")
     print("  enabled        %s" % ("yes" if cfg.notify_enabled else "no"))
-    print("  method         %s" % cfg.notify_method)
-    print("  delivery       %s" % service.describe())
-    print("  from           %s" % cfg.notify_from)
-    print("  to             %s" % (", ".join(cfg.notify_to) or "(nobody set)"))
+    print("  method         %s" % (", ".join(cfg.notify_methods) or "none"))
+    for line in ([channel.describe() for channel in service.channels]
+                 if service.enabled else [service.describe()]):
+        print("  delivery       %s" % line)
+    print("  mail from      %s" % cfg.notify_from)
+    print("  mail to        %s" % (", ".join(cfg.notify_to) or "(nobody set)"))
     print("  subject        %s" % cfg.notify_subject)
     print("  events         %s" % cfg.notify_events)
     print("  min interval   %ds between repeats of the same event"
@@ -355,13 +357,15 @@ def cmd_notify(args, cfg):
         print("\nAdd --test to send a real message, or --preview to print one.")
         return 0
 
-    if not cfg.notify_to:
-        print("\n[notify] to is empty; nothing to send to.", file=sys.stderr)
+    if not service.channels:
+        print("\n[notify] method is none; nothing to send with.",
+              file=sys.stderr)
         return 2
 
     state = daemon.read_state(cfg.state_file, cfg.stale_after)
     if state is None:
-        state = {"ok": False, "error": "bridge is not running (no state file)"}
+        state = {"ok": False, "unit": cfg.unit,
+                 "error": "bridge is not running (no state file)"}
 
     spec = (args.event, "Test message from the DRS-240 bridge", events.INFO)
     if args.event != "test":
@@ -377,20 +381,27 @@ def cmd_notify(args, cfg):
                          "has actually changed.")
 
     if args.preview:
-        message = service.build_message(event)
-        print("\n" + "-" * 60)
-        print(message)
+        for channel in service.channels:
+            message = channel.build(event)
+            print("\n---- %s %s" % (channel.method, "-" * 50))
+            print(message["body"] if channel.method == "matrix" else message)
         return 0
 
-    print("\nSending a %r notification to %s via %s ..."
-          % (event.name, ", ".join(cfg.notify_to), cfg.notify_method))
-    try:
-        service.send_now(event)
-    except notify.DeliveryError as exc:
-        print("FAILED: %s" % exc, file=sys.stderr)
-        return 1
-    print("Sent. If it does not arrive, check the MTA or SMTP server logs.")
-    return 0
+    failed = False
+    for channel in service.channels:
+        print("\nSending a %r notification to %s via %s ..."
+              % (event.name, channel.to or "nobody", channel.method),
+              flush=True)
+        try:
+            channel.send_now(event)
+        except notify.DeliveryError as exc:
+            failed = True
+            print("FAILED: %s" % exc, file=sys.stderr)
+        else:
+            print("Sent." if channel.method == "matrix" else
+                  "Sent. If it does not arrive, check the MTA or SMTP server "
+                  "logs.")
+    return 1 if failed else 0
 
 
 _WRITABLE = {
@@ -464,7 +475,7 @@ def build_parser():
     p_snmp.set_defaults(func=cmd_snmp)
 
     p_notify = sub.add_parser("notify",
-                              help="inspect or test email notification")
+                              help="inspect or test email and Matrix alerts")
     p_notify.add_argument("--test", action="store_true",
                           help="actually send a test message")
     p_notify.add_argument("--preview", action="store_true",

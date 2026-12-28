@@ -123,9 +123,10 @@ contact = root
 ###############################################################################
 # Optional: settings of drs240.conf, changed for this UPS only
 ###############################################################################
-# Anything in the [poll], [notify] and [smtp] sections of drs240.conf applies
-# to every UPS, and can be repeated here with another value. That file explains
-# each one. The serial port and [log] are shared and cannot be changed here.
+# Anything in the [poll], [notify], [smtp] and [matrix] sections of drs240.conf
+# applies to every UPS, and can be repeated here with another value. That file
+# explains each one. The serial port and [log] are shared and cannot be changed
+# here.
 #
 # To use one, remove the # from its line and from the [section] line above it.
 #
@@ -134,6 +135,10 @@ contact = root
 #
 #[notify]
 #enabled = no
+#method = smtp, matrix
 #to = rack-a@example.org
 #subject = [Rack A] {severity}: {title}
 #events = onbattery, offbattery, battlow, battdepleted, commfail
+#
+#[matrix]
+#room = !AnotherRoom:example.org

@@ -11,7 +11,8 @@ Homepage: https://github.com/JohnDepon/meanwell-drs240-snmp-bridge
 Description: SNMP monitoring for MEAN WELL DRS-240 DC UPS supplies
  Polls one to four DRS-240 supplies on an RS485 bus over Modbus RTU and
  presents each one as a standard RFC 1628 UPS over SNMP, so LibreNMS can
- monitor it as a UPS device. Also sends mail when the mains fails or returns.
+ monitor it as a UPS device. Also sends mail and Matrix messages when the
+ mains fails or returns.
  .
  The host's own snmpd is left alone and keeps port 161.
  .

@@ -1,29 +1,41 @@
-"""Event notification by email.
+"""Event notification by email and Matrix.
 
-Two delivery methods, chosen in the config:
+Three delivery methods, any number of which can be used at once:
 
-  method = sendmail   hand the message to the local MTA (/usr/sbin/sendmail)
-  method = smtp       talk to a remote SMTP server directly
+  sendmail   hand the message to the local MTA (/usr/sbin/sendmail)
+  smtp       talk to a remote SMTP server directly
+  matrix     post it to a Matrix room
 
-Delivery runs on its own thread. Nothing here can stall the poll loop, which
-matters more than usual: the event most worth mailing is an AC failure, and
-that is exactly when the network is most likely to be down too. Failed sends
-are retried with an exponential backoff spanning roughly fifteen minutes by
-default, which is long enough to outlast a switch rebooting on its own UPS.
+  [notify]
+  method = smtp, matrix
+
+Each method delivers on its own thread. Nothing here can stall the poll loop,
+which matters more than usual: the event most worth sending is an AC failure,
+and that is exactly when the network is most likely to be down too. Failed
+sends are retried with an exponential backoff spanning roughly fifteen minutes
+by default, which is long enough to outlast a switch rebooting on its own UPS.
 """
 
 import email.utils
+import hashlib
+import html
+import http.client
+import json
 import logging
 import os
 import queue
+import re
 import smtplib
 import socket
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from email.message import EmailMessage
 
-from .config import unit_logger
+from .config import ConfigError, unit_logger
 from . import events as ev
 from . import registers as R
 from . import upsmib
@@ -68,7 +80,7 @@ UPGRADE_UNITS = (
 )
 CGROUP_SYSTEM_SLICE = "/sys/fs/cgroup/system.slice"
 
-# Only these two are mailed on a restart, and only these two are worth
+# Only these two are sent on a restart, and only these two are worth
 # suppressing. Nothing about the supply itself is ever withheld.
 RESTART_EVENTS = frozenset(("startup", "shutdown"))
 
@@ -118,8 +130,30 @@ def _duration(seconds):
     return "%d h %02d m" % (seconds // 3600, (seconds % 3600) // 60)
 
 
+def render_intro(event):
+    """What happened, in paragraphs, before any numbers.
+
+    Whoever is reading this may not know the difference between float and
+    absorption, and should not need to in order to act on it.
+    """
+    return [text for text in (ev.explain(event.name), event.detail) if text]
+
+
 def render_body(event, profile, hostname):
     """apcupsd-style plain text: what happened, then the full picture."""
+    lines = [event.title, "=" * len(event.title), ""]
+    for paragraph in render_intro(event):
+        lines.extend(_wrap(paragraph))
+        lines.append("")
+    lines.append(render_details(event, profile, hostname))
+    lines.append("")
+    lines.append("-- ")
+    lines.append("drs240 Modbus-to-SNMP bridge on %s" % hostname)
+    return "\n".join(lines) + "\n"
+
+
+def render_details(event, profile, hostname):
+    """The event and every reading, as an aligned table."""
     state = event.state or {}
     info = state.get("info", {})
     m = state.get("measurements", {})
@@ -139,20 +173,6 @@ def render_body(event, profile, hostname):
     summary = upsmib.describe(state, profile)
 
     lines = []
-    lines.append("%s" % event.title)
-    lines.append("=" * len(event.title))
-    lines.append("")
-
-    # Lead with what it means, before any numbers. Whoever is reading this
-    # may not know the difference between float and absorption, and should
-    # not need to in order to act on it.
-    explanation = ev.explain(event.name)
-    if explanation:
-        lines.extend(_wrap(explanation))
-        lines.append("")
-    if event.detail:
-        lines.extend(_wrap(event.detail))
-        lines.append("")
     lines.append("%-18s %s" % ("Time:", email.utils.formatdate(
         event.timestamp, localtime=True)))
     lines.append("%-18s %s" % ("Event:", event.name))
@@ -213,11 +233,7 @@ def render_body(event, profile, hostname):
         lines.append("%-18s %s" % ("Status:", status.get("message", "?")))
         lines.append("%-18s %s"
                      % ("Alarms:", ", ".join(summary["alarms"]) or "none"))
-
-    lines.append("")
-    lines.append("-- ")
-    lines.append("drs240 Modbus-to-SNMP bridge on %s" % hostname)
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines)
 
 
 def render_subject(template, event, hostname, info, log=log):
@@ -242,6 +258,14 @@ def render_subject(template, event, hostname, info, log=log):
 # --------------------------------------------------------------------------
 # Transports
 # --------------------------------------------------------------------------
+
+# The daemon runs sandboxed; the CLI does not. If DNS works from a shell but
+# not here, the sandbox is almost always the reason, and "Temporary failure in
+# name resolution" points nowhere useful.
+DNS_HINT = (". If the name resolves fine from a shell, check "
+            "RestrictAddressFamilies in `systemctl cat drs240d` -- it must "
+            "include AF_INET.")
+
 
 class DeliveryError(Exception):
     pass
@@ -330,20 +354,99 @@ class SmtpTransport:
                 except Exception:
                     pass
         except socket.gaierror as exc:
-            # The daemon runs sandboxed; the CLI does not. If DNS works from a
-            # shell but not here, the sandbox is almost always the reason, and
-            # "Temporary failure in name resolution" points nowhere useful.
-            raise DeliveryError(
-                "%s: %s. If the name resolves fine from a shell, check "
-                "RestrictAddressFamilies in `systemctl cat drs240d` -- it must "
-                "include AF_INET."
-                % (self.describe(), exc))
+            raise DeliveryError("%s: %s%s" % (self.describe(), exc, DNS_HINT))
         except (smtplib.SMTPException, OSError, socket.error) as exc:
             raise DeliveryError("%s: %s" % (self.describe(), exc))
 
 
-def build_transport(config):
-    method = config.notify_method
+class MatrixTransport:
+    """Post to a room through the client-server API, as an ordinary account.
+
+    ponytail: no end-to-end encryption, which would need libolm and a key
+    store. The room has to be an unencrypted one.
+    """
+
+    TIMEOUT = 20
+    HINTS = {
+        "M_FORBIDDEN": " -- is the account in the room, and allowed to post?",
+        "M_UNKNOWN_TOKEN": " -- the access token has expired or was logged "
+                           "out; docs/NOTIFICATIONS.md shows how to get one "
+                           "that lasts",
+    }
+
+    def __init__(self, homeserver, room, token):
+        self.homeserver = homeserver.rstrip("/")
+        self.room = room
+        self.token = token
+
+    def describe(self):
+        return "matrix %s" % self.homeserver
+
+    def check(self):
+        url = urllib.parse.urlsplit(self.homeserver)
+        if url.scheme not in ("https", "http") or not url.netloc:
+            raise DeliveryError(
+                "[matrix] homeserver must be a URL such as "
+                "https://matrix.example.org, not %r" % self.homeserver)
+        if not self.room.startswith("!"):
+            raise DeliveryError(
+                "[matrix] room must be the room's internal ID, which starts "
+                "with !, not %r. Element shows it in the room's settings, "
+                "under Advanced." % self.room)
+        # Checked here because http.client would put a bad one in its error
+        # message, and so in the log.
+        if not re.fullmatch(r"[!-~]+", self.token):
+            raise DeliveryError("[matrix] access_token or access_token_file "
+                                "must be set, to a token without spaces")
+
+    def send(self, content):
+        self.check()
+        data = json.dumps(content).encode()
+        # The last part is the transaction ID. The server posts each one only
+        # once, so a retry after a lost answer does not repeat the message.
+        # Every message carries its unit and time, so no two are the same.
+        url = "%s/_matrix/client/v3/rooms/%s/send/m.room.message/%s" % (
+            self.homeserver, urllib.parse.quote(self.room, safe=""),
+            hashlib.sha256(data).hexdigest())
+        request = urllib.request.Request(url, data=data, method="PUT", headers={
+            "Authorization": "Bearer " + self.token,
+            "Content-Type": "application/json",
+            # Cloudflare, in front of many servers, refuses urllib's own.
+            "User-Agent": "drs240-bridge",
+        })
+        try:
+            with urllib.request.urlopen(request, timeout=self.TIMEOUT) as reply:
+                answer = reply.read(65536)
+        except urllib.error.HTTPError as exc:
+            raise DeliveryError("%s: %s" % (self.describe(), self._why(exc)))
+        except (OSError, http.client.HTTPException) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise DeliveryError("%s: %s%s" % (
+                self.describe(), reason,
+                DNS_HINT if isinstance(reason, socket.gaierror) else ""))
+        if b'"event_id"' not in answer:
+            raise DeliveryError(
+                "%s: something answered, but not a Matrix homeserver. Check "
+                "[matrix] homeserver." % self.describe())
+
+    def _why(self, exc):
+        """The server's own reason for refusing, if it gave one."""
+        try:
+            error = json.loads(exc.read(65536))
+            code = error["errcode"]
+            return "HTTP %d %s: %s%s" % (exc.code, code, error.get("error"),
+                                         self.HINTS.get(code, ""))
+        except (OSError, http.client.HTTPException, ValueError, KeyError,
+                TypeError):
+            return "HTTP %d %s" % (exc.code, exc.reason)
+
+
+def build_transport(config, method):
+    if method == "matrix":
+        return MatrixTransport(config.matrix_homeserver, config.matrix_room,
+                               config.matrix_access_token)
+    if method in ("sendmail", "smtp") and not config.notify_to:
+        raise DeliveryError("[notify] to is empty, so there is nobody to mail")
     if method == "sendmail":
         return SendmailTransport(config.sendmail_path)
     if method == "smtp":
@@ -356,43 +459,144 @@ def build_transport(config):
             timeout=config.smtp_timeout,
             helo=config.smtp_helo,
         )
-    raise DeliveryError("[notify] method must be smtp, sendmail or none, "
-                        "not %r" % method)
+    raise DeliveryError("[notify] method can list smtp, sendmail and matrix, "
+                        "or be none; not %r" % method)
 
 
 # --------------------------------------------------------------------------
 # Service
 # --------------------------------------------------------------------------
 
+class Channel:
+    """One delivery method, with a queue and a thread of its own.
+
+    Its own, so that a mail server that is down and being retried for fifteen
+    minutes does not hold up Matrix, nor the other way round.
+    """
+
+    def __init__(self, service, method):
+        config = service.config
+        self.service = service
+        self.config = config
+        self.log = service.log
+        self.method = method
+        self.to = ("room %s" % config.matrix_room if method == "matrix"
+                   else ", ".join(config.notify_to))
+        self.transport = None
+        self.setup_error = None
+        self._queue = queue.Queue(maxsize=MAX_QUEUE)
+        self._thread = None
+        self._stop = threading.Event()
+        try:
+            self.transport = build_transport(config, method)
+            self.transport.check()
+        # ValueError: a port that is not a number, a password file that is
+        # not text. Wrong settings for one method must not stop the others,
+        # let alone the monitoring.
+        except (DeliveryError, ConfigError, ValueError) as exc:
+            self.setup_error = str(exc)
+
+    def describe(self):
+        if self.setup_error:
+            return "MISCONFIGURED %s: %s" % (self.method, self.setup_error)
+        return "%s -> %s" % (self.transport.describe(), self.to)
+
+    def start(self):
+        if self.setup_error:
+            return
+        self._thread = threading.Thread(target=self._run,
+                                        name="drs240-notify-" + self.method,
+                                        daemon=True)
+        self._thread.start()
+
+    def finish(self):
+        """Ask the thread to end once it has sent what is queued."""
+        if self._thread is not None:
+            self._queue.put(None)
+
+    def join(self, timeout):
+        if self._thread is not None:
+            self._thread.join(timeout)
+            self._stop.set()
+
+    def submit(self, event):
+        if self.setup_error:
+            self.log.error("not sending %s by %s: %s", event.name, self.method,
+                           self.setup_error)
+            return
+        try:
+            self._queue.put_nowait(event)
+        except queue.Full:
+            self.log.error("%s notification queue is full; dropping %s",
+                           self.method, event.name)
+
+    def build(self, event):
+        return (self.service.build_matrix(event) if self.method == "matrix"
+                else self.service.build_message(event))
+
+    def send_now(self, event):
+        """Synchronous send, for `drs240 notify --test`."""
+        if self.setup_error:
+            raise DeliveryError(self.setup_error)
+        self.transport.send(self.build(event))
+
+    def _run(self):
+        while True:
+            event = self._queue.get()
+            if event is None:
+                return
+            try:
+                self._deliver_with_retries(event)
+            except Exception:
+                self.log.exception("unexpected failure delivering %s by %s",
+                                   event.name, self.method)
+
+    def _deliver_with_retries(self, event):
+        message = self.build(event)
+        delay = self.config.notify_retry_backoff
+        attempts = self.config.notify_retries + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                self.transport.send(message)
+                self.log.info("sent %s notification to %s", event.name, self.to)
+                return
+            except DeliveryError as exc:
+                if attempt == attempts:
+                    self.log.error("giving up on %s after %d attempts: %s",
+                                   event.name, attempts, exc)
+                    return
+                self.log.warning("attempt %d/%d to send %s failed (%s); "
+                                 "retrying in %ds", attempt, attempts,
+                                 event.name, exc, delay)
+                # An AC failure often takes the network with it, so wait it
+                # out rather than discarding the one message that matters.
+                if self._stop.wait(delay):
+                    return
+                delay = min(delay * 2, 600)
+
+
 class NotificationService:
-    """Background delivery with de-duplication, retries and a command hook."""
+    """What to send and when: filter, de-duplication and a command hook."""
 
     def __init__(self, config, hostname=None):
         self.config = config
         # One service per supply, so every line it writes names that supply.
         self.log = unit_logger("notify", config.unit)
         self.hostname = hostname or socket.gethostname()
-        self.enabled = config.notify_enabled and config.notify_method != "none"
         self.profile = upsmib.UpsProfile.from_config(config)
-        self.transport = None
-        self.setup_error = None
-        self.sent = 0
-        self.failed = 0
         self.suppressed = 0
-
-        self._queue = queue.Queue(maxsize=MAX_QUEUE)
-        self._thread = None
-        self._stop = threading.Event()
         self._last_sent = {}
         self._selected = self._parse_filter(config.notify_events)
+        # Made even when disabled, so --test works before turning it on.
+        self.channels = [Channel(self, method)
+                         for method in config.notify_methods]
+        self.enabled = config.notify_enabled and bool(self.channels)
 
         if self.enabled:
-            try:
-                self.transport = build_transport(config)
-                self.transport.check()
-            except DeliveryError as exc:
-                self.setup_error = str(exc)
-                self.log.error("email notification is misconfigured: %s", exc)
+            for channel in self.channels:
+                if channel.setup_error:
+                    self.log.error("%s notification is misconfigured: %s",
+                                   channel.method, channel.setup_error)
 
     # -- configuration ----------------------------------------------------
 
@@ -417,35 +621,30 @@ class NotificationService:
     def describe(self):
         if not self.config.notify_enabled:
             return "disabled"
-        if self.config.notify_method == "none":
+        if not self.channels:
             return "disabled (method = none)"
-        if self.setup_error:
-            return "MISCONFIGURED: %s" % self.setup_error
-        return "%s -> %s" % (self.transport.describe(),
-                             ", ".join(self.config.notify_to))
+        return "; ".join(channel.describe() for channel in self.channels)
 
     # -- lifecycle --------------------------------------------------------
 
     def start(self):
-        if not self.enabled or self.setup_error:
-            return
-        self._thread = threading.Thread(target=self._run, name="drs240-notify",
-                                        daemon=True)
-        self._thread.start()
+        if self.enabled:
+            for channel in self.channels:
+                channel.start()
 
     def stop(self, timeout=30):
-        """Let the queue drain so a shutdown event still gets out."""
-        if self._thread is None:
-            return
-        self._queue.put(None)
-        self._thread.join(timeout=timeout)
-        self._stop.set()
+        """Let the queues drain so a shutdown event still gets out."""
+        for channel in self.channels:
+            channel.finish()
+        deadline = time.monotonic() + timeout       # for all of them together
+        for channel in self.channels:
+            channel.join(max(0, deadline - time.monotonic()))
 
     # -- submission -------------------------------------------------------
 
     def submit(self, event):
-        # The command hook runs for every event regardless of the mail filter,
-        # so it can act on things you would not want an email about.
+        # The command hook runs for every event regardless of the filter, so
+        # it can act on things you would not want a message about.
         if self.config.notify_exec:
             self._run_hook(event)
 
@@ -459,13 +658,10 @@ class NotificationService:
             if upgrading:
                 self.suppressed += 1
                 self.log.info(
-                    "not mailing %s: %s is running, so this restart is the "
+                    "not sending %s: %s is running, so this restart is the "
                     "package manager replacing a library, not a fault",
                     event.name, upgrading)
                 return
-        if self.setup_error:
-            self.log.error("not sending %s: %s", event.name, self.setup_error)
-            return
 
         now = time.monotonic()
         last = self._last_sent.get(event.name)
@@ -475,12 +671,8 @@ class NotificationService:
                      event.name, now - last, self.config.notify_min_interval)
             return
         self._last_sent[event.name] = now
-
-        try:
-            self._queue.put_nowait(event)
-        except queue.Full:
-            self.failed += 1
-            self.log.error("notification queue is full; dropping %s", event.name)
+        for channel in self.channels:
+            channel.submit(event)
 
     def _run_hook(self, event):
         env = dict(os.environ)
@@ -510,43 +702,7 @@ class NotificationService:
         except (OSError, subprocess.SubprocessError) as exc:
             self.log.error("could not run %s: %s", self.config.notify_exec, exc)
 
-    # -- worker -----------------------------------------------------------
-
-    def _run(self):
-        while True:
-            event = self._queue.get()
-            if event is None:
-                return
-            try:
-                self._deliver_with_retries(event)
-            except Exception:
-                self.log.exception("unexpected failure delivering %s", event.name)
-
-    def _deliver_with_retries(self, event):
-        message = self.build_message(event)
-        delay = self.config.notify_retry_backoff
-        attempts = self.config.notify_retries + 1
-        for attempt in range(1, attempts + 1):
-            try:
-                self.transport.send(message)
-                self.sent += 1
-                self.log.info("sent %s notification to %s", event.name,
-                         ", ".join(self.config.notify_to))
-                return
-            except DeliveryError as exc:
-                if attempt == attempts:
-                    self.failed += 1
-                    self.log.error("giving up on %s after %d attempts: %s",
-                              event.name, attempts, exc)
-                    return
-                self.log.warning("attempt %d/%d to send %s failed (%s); "
-                            "retrying in %ds", attempt, attempts, event.name,
-                            exc, delay)
-                # An AC failure often takes the network with it, so wait it
-                # out rather than discarding the one mail that matters.
-                if self._stop.wait(delay):
-                    return
-                delay = min(delay * 2, 600)
+    # -- messages ---------------------------------------------------------
 
     def build_message(self, event):
         info = (event.state or {}).get("info", {})
@@ -567,8 +723,22 @@ class NotificationService:
         message.set_content(render_body(event, self.profile, self.hostname))
         return message
 
-    def send_now(self, event):
-        """Synchronous send, for `drs240 notify --test`."""
-        if self.setup_error:
-            raise DeliveryError(self.setup_error)
-        self.transport.send(self.build_message(event))
+    def build_matrix(self, event):
+        """The same content as a mail, laid out for a chat client."""
+        subject = render_subject(self.config.notify_subject, event,
+                                 self.hostname, (event.state or {}).get(
+                                     "info", {}), log=self.log)
+        intro = render_intro(event)
+        details = render_details(event, self.profile, self.hostname)
+        return {
+            # Not m.notice, the type meant for bots: Matrix's default push
+            # rules keep notices silent, which defeats an alert.
+            "msgtype": "m.text",
+            "body": "\n\n".join([subject] + intro + [details]),
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<p><strong>%s</strong></p>%s<pre><code>%s"
+                              "</code></pre>" % (
+                html.escape(subject),
+                "".join("<p>%s</p>" % html.escape(text) for text in intro),
+                html.escape(details)),
+        }

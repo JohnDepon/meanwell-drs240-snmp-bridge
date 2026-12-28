@@ -150,13 +150,13 @@ else
     echo "Wrote $CONF, the settings every UPS shares."
 fi
 
-# If an SMTP password has been put in it, it should not be world-readable. The
-# service runs as drs240, so 0640 root:drs240 still serves it.
-if grep -qE '^[[:space:]]*password[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONF" 2>/dev/null; then
+# If a password or token has been put in it, it should not be world-readable.
+# The service runs as drs240, so 0640 root:drs240 still serves it.
+if grep -qE '^[[:space:]]*(password|access_token)[[:space:]]*=[[:space:]]*[^[:space:]]' "$CONF" 2>/dev/null; then
     chmod 0640 "$CONF"
     chgrp drs240 "$CONF"
-    warn "$CONF holds an SMTP password, so it is now 0640 root:drs240."
-    warn "Consider [smtp] password_file pointing at a 0600 file instead."
+    warn "$CONF holds a password or token, so it is now 0640 root:drs240."
+    warn "Consider password_file or access_token_file, a 0600 file, instead."
 fi
 
 shopt -s nullglob
@@ -246,7 +246,7 @@ $(printf '\033[1m==> Next steps\033[0m')
   3. Patch LibreNMS and add each UPS as its own device, on its own port:
          see $PREFIX/librenms/README.md
 
-  4. Turn on email alerts for power events (off by default):
+  4. Turn on email or Matrix alerts for power events (off by default):
          edit the [notify] section of $CONF, then
          sudo drs240 notify --test
          see $PREFIX/docs/NOTIFICATIONS.md

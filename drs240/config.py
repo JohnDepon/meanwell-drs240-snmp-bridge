@@ -108,6 +108,12 @@ DEFAULTS = {
         "timeout": "20",
         "helo": "",
     },
+    "matrix": {
+        "homeserver": "",
+        "room": "",
+        "access_token": "",
+        "access_token_file": "",
+    },
     "log": {
         "level": "INFO",
     },
@@ -280,8 +286,10 @@ class Config:
         return self._flag("notify", "enabled")
 
     @property
-    def notify_method(self):
-        return self.get("notify", "method").strip().lower() or "none"
+    def notify_methods(self):
+        """Every delivery method listed, once each. Empty for "none"."""
+        listed = self.get("notify", "method").replace(",", " ").lower().split()
+        return [m for m in dict.fromkeys(listed) if m != "none"]
 
     @property
     def notify_from(self):
@@ -329,6 +337,18 @@ class Config:
     def notify_exec(self):
         return self.get("notify", "exec").strip()
 
+    def _secret(self, section, option):
+        """Prefer the _file setting: the config itself is world-readable."""
+        path = self.get(section, option + "_file").strip()
+        if path:
+            try:
+                with open(path, "r") as handle:
+                    return handle.read().strip("\r\n")
+            except OSError as exc:
+                raise ConfigError("cannot read [%s] %s_file %s: %s"
+                                  % (section, option, path, exc))
+        return self.get(section, option)
+
     # -- smtp -------------------------------------------------------------
 
     @property
@@ -350,16 +370,7 @@ class Config:
 
     @property
     def smtp_password(self):
-        """Prefer password_file: the config itself is world-readable."""
-        path = self.get("smtp", "password_file").strip()
-        if path:
-            try:
-                with open(path, "r") as handle:
-                    return handle.read().strip("\r\n")
-            except OSError as exc:
-                raise RuntimeError("cannot read [smtp] password_file %s: %s"
-                                   % (path, exc))
-        return self.get("smtp", "password")
+        return self._secret("smtp", "password")
 
     @property
     def smtp_timeout(self):
@@ -369,9 +380,27 @@ class Config:
     def smtp_helo(self):
         return self.get("smtp", "helo").strip() or None
 
+    # -- matrix -----------------------------------------------------------
+
+    @property
+    def matrix_homeserver(self):
+        return self.get("matrix", "homeserver").strip()
+
+    @property
+    def matrix_room(self):
+        return self.get("matrix", "room").strip()
+
+    @property
+    def matrix_access_token(self):
+        return self._secret("matrix", "access_token").strip()
+
     def warn_about_permissions(self):
         """A password in a world-readable config is worth complaining about."""
-        if not self.path or not self.get("smtp", "password").strip():
+        exposed = ["[%s] %s" % (section, option)
+                   for section, option in (("smtp", "password"),
+                                           ("matrix", "access_token"))
+                   if self.get(section, option).strip()]
+        if not self.path or not exposed:
             return None
         try:
             import stat
@@ -381,10 +410,11 @@ class Config:
         # Not the group's bit: 0640 root:drs240 is what lets the service read
         # it, what installing sets, and what this message asks for.
         if mode & stat.S_IROTH:
-            return ("%s contains an SMTP password and every user can read "
-                    "it. Run: sudo chmod 0640 %s && sudo chgrp drs240 %s "
-                    "-- or move the password into [smtp] password_file."
-                    % (self.path, self.path, self.path))
+            return ("%s contains %s and every user can read it. Run: sudo "
+                    "chmod 0640 %s && sudo chgrp drs240 %s -- or move it into "
+                    "a file of its own and set %s_file instead."
+                    % (self.path, " and ".join(exposed), self.path, self.path,
+                       "_file and ".join(exposed)))
         return None
 
 
