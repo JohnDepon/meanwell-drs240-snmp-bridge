@@ -17,6 +17,7 @@ import glob
 import logging
 import os
 import re
+import stat
 
 # Everything this project owns lives under /opt/drs240, so the config does
 # too -- nothing of ours is written into /etc. Override with DRS240_CONFIG.
@@ -395,27 +396,35 @@ class Config:
         return self._secret("matrix", "access_token").strip()
 
     def warn_about_permissions(self):
-        """A password in a world-readable config is worth complaining about."""
-        exposed = ["[%s] %s" % (section, option)
-                   for section, option in (("smtp", "password"),
-                                           ("matrix", "access_token"))
-                   if self.get(section, option).strip()]
-        if not self.path or not exposed:
-            return None
-        try:
-            import stat
-            mode = os.stat(self.path).st_mode
-        except OSError:
-            return None
-        # Not the group's bit: 0640 root:drs240 is what lets the service read
-        # it, what installing sets, and what this message asks for.
-        if mode & stat.S_IROTH:
-            return ("%s contains %s and every user can read it. Run: sudo "
-                    "chmod 0640 %s && sudo chgrp drs240 %s -- or move it into "
-                    "a file of its own and set %s_file instead."
-                    % (self.path, " and ".join(exposed), self.path, self.path,
-                       "_file and ".join(exposed)))
-        return None
+        """Secrets every user can read, as a list of complaints."""
+        secrets = (("smtp", "password"), ("matrix", "access_token"))
+        warnings = []
+        inline = ["[%s] %s" % secret for secret in secrets
+                  if self.get(*secret).strip()]
+        if self.path and inline and _world_readable(self.path):
+            warnings.append(
+                "%s contains %s and every user can read it. Run: sudo "
+                "chmod 0640 %s && sudo chgrp drs240 %s -- or move it into "
+                "a file of its own and set %s_file instead."
+                % (self.path, " and ".join(inline), self.path, self.path,
+                   "_file and ".join(inline)))
+        for section, option in secrets:
+            path = self.get(section, option + "_file").strip()
+            if path and _world_readable(path):
+                warnings.append(
+                    "every user can read [%s] %s_file. Run: sudo chmod 0640 "
+                    "%s && sudo chgrp drs240 %s"
+                    % (section, option, path, path))
+        return warnings
+
+
+def _world_readable(path):
+    # Not the group's bit: 0640 root:drs240 is what lets the service read it,
+    # what installing sets, and what the warnings ask for.
+    try:
+        return bool(os.stat(path).st_mode & stat.S_IROTH)
+    except OSError:
+        return False
 
 
 def _layer(parser, path, misplaced, belongs_in):

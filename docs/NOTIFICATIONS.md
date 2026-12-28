@@ -124,6 +124,7 @@ passwordeval   cat /opt/drs240/etc/smtp.pass
 
 ```bash
 sudo chmod 0600 /opt/drs240/etc/smtp.pass
+sudo chown drs240 /opt/drs240/etc/smtp.pass
 ```
 
 Postfix or nullmailer work the same way.
@@ -154,8 +155,9 @@ sudo chown drs240 /opt/drs240/etc/smtp.pass
 ```
 
 **Use `password_file`, not `password`.** `/opt/drs240/etc/drs240.conf` is
-normally world-readable. The daemon logs a warning at start-up if it finds a
-password or an access token sitting in the open there, and `drs240 notify` repeats it.
+normally world-readable. The daemon logs a warning at start-up if every user can
+read a password or an access token, there or in a file of its own, and
+`drs240 notify` repeats it.
 
 `security` is `starttls` (port 587), `ssl` (465) or `none` (25). Leave `port`
 blank to get the default for the chosen security.

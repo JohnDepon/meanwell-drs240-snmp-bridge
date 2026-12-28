@@ -557,16 +557,23 @@ if os.name == "posix":
     with tempfile.NamedTemporaryFile() as handle:
         cfg.path = handle.name
         os.chmod(handle.name, 0o644)
-        check("0644", "sudo chmod 0640" in (cfg.warn_about_permissions() or ""),
+        check("0644", "sudo chmod 0640" in " ".join(cfg.warn_about_permissions()),
               True)
         token = make_config(matrix={"access_token": "x"})
         token.path = handle.name
         check("a Matrix token as well",
               "set [matrix] access_token_file" in
-              (token.warn_about_permissions() or ""), True)
+              " ".join(token.warn_about_permissions()), True)
+        files = make_config(smtp={"password_file": handle.name},
+                            matrix={"access_token_file": handle.name})
+        check("files of their own, one warning each",
+              ["[smtp] password_file" in w or "[matrix] access_token_file" in w
+               for w in files.warn_about_permissions()], [True, True])
         os.chmod(handle.name, 0o640)
-        check("0640, as the warning asks for", cfg.warn_about_permissions(),
-              None)
+        check("0640, as the warning asks for", cfg.warn_about_permissions(), [])
+        check("0640 on the files as well", files.warn_about_permissions(), [])
+    check("a missing file is for whoever reads it to report",
+          files.warn_about_permissions(), [])
 else:
     note("skipped: needs Unix file permissions")
 

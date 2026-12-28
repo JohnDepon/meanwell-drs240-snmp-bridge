@@ -444,10 +444,10 @@ def main(configs):
     agents = [agent.Agent(config) for config in configs]
     pollers, notifiers, warned = [], [], set()
     for config in configs:
-        warning = config.warn_about_permissions()
-        if warning and warning not in warned:
-            warned.add(warning)
-            log.warning("%s", warning)
+        for warning in config.warn_about_permissions():
+            if warning not in warned:
+                warned.add(warning)
+                log.warning("%s", warning)
 
         notifier = notify.NotificationService(config)
         notifier.start()

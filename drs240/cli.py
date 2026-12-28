@@ -322,8 +322,7 @@ def cmd_oids(args, cfg):
 
 def cmd_notify(args, cfg):
     """Show the notification setup, and optionally send a test message."""
-    warning = cfg.warn_about_permissions()
-    if warning:
+    for warning in cfg.warn_about_permissions():
         print("! %s\n" % warning, file=sys.stderr)
 
     service = notify.NotificationService(cfg)
