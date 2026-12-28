@@ -10,4 +10,4 @@ License for details, in the LICENSE file at the root of this distribution or
 at <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
